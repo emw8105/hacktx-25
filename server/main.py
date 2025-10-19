@@ -212,13 +212,19 @@ async def add_custom_video(payload: AddVideoRequest):
 
 @app.websocket("/ws/session/{session_id}")
 async def session_driver(websocket: WebSocket, session_id: str):
-    """Main session driver that:
-      1. accepts a client websocket
-      2. expects an initial message with {type: 'start', source: 'stream'|'video'|'upload', id: '<id>', prompt: '<text>'}
-      3. drives periodic captures, saves snapshots, calls gemini stub, calls lyria stub and forwards status/audio
+    """Session driver that:
+      - accepts a client websocket
+      - expects first message: {type:'start', source:'stream'|'video'|'upload', id:'<id>', prompt:'<text>'}
+      - runs periodic capture + gemini prompt
+      - supports interactive client messages while running:
+          * {type:'ping'} -> {type:'pong'}
+          * {type:'set_prompt', prompt:'...'}
+          * {type:'query', text:'...', capture?:bool} -> performs gemini over last/current snapshot
     """
     await websocket.accept()
+    recv_task = None
     try:
+        # 1) Initial start message
         msg = await websocket.receive_json()
         if not isinstance(msg, dict) or msg.get("type") != "start":
             await websocket.send_json({"error": "expected start message"})
@@ -229,7 +235,7 @@ async def session_driver(websocket: WebSocket, session_id: str):
         source_id = msg.get("id")
         user_prompt = msg.get("prompt", "")
 
-        # resolve a canonical path_or_url to feed into the capture helper
+        # Resolve path_or_url for the chosen source
         path_or_url = None
         if source in ("stream", "video"):
             entry = next((s for s in VIDEOS if s["id"] == source_id), None)
@@ -239,7 +245,6 @@ async def session_driver(websocket: WebSocket, session_id: str):
                 return
             path_or_url = entry["source"]
         elif source == "upload":
-            # same as video for now
             path = os.path.join(UPLOAD_DIR, source_id)
             if not os.path.exists(path):
                 await websocket.send_json({"error": "upload not found"})
@@ -253,9 +258,58 @@ async def session_driver(websocket: WebSocket, session_id: str):
 
         await websocket.send_json({"status": "session_started", "session_id": session_id})
 
+        # Hold onto the last snapshot for ad-hoc queries
+        last_snapshot: Optional[bytes] = None
+
+        # Receiver task for interactive messages
+        async def recv_loop():
+            nonlocal user_prompt, last_snapshot
+            try:
+                while True:
+                    m = await websocket.receive_json()
+                    if not isinstance(m, dict):
+                        await websocket.send_json({"error": "invalid_message"})
+                        continue
+                    mtype = m.get("type")
+                    if mtype == "ping":
+                        await websocket.send_json({"type": "pong"})
+                    elif mtype == "set_prompt":
+                        user_prompt = str(m.get("prompt", ""))
+                        await websocket.send_json({"type": "prompt_set", "prompt": user_prompt})
+                    elif mtype == "query":
+                        query_text = str(m.get("text", "")).strip()
+                        force_capture = bool(m.get("capture", False))
+                        img: Optional[bytes] = None
+                        if force_capture or (last_snapshot is None):
+                            try:
+                                img = await resolve_and_capture(path_or_url, source)
+                                last_snapshot = img
+                            except Exception as e:
+                                await websocket.send_json({"type": "query_error", "error": f"capture failed: {e}"})
+                                continue
+                        else:
+                            img = last_snapshot
+
+                        try:
+                            prompt_out = await gemini_analyze_image(img, query_text)
+                        except Exception as e:
+                            await websocket.send_json({"type": "query_error", "error": f"gemini failed: {e}"})
+                            continue
+                        await websocket.send_json({
+                            "type": "query_result",
+                            "text": query_text,
+                            "prompt": prompt_out,
+                        })
+                    else:
+                        await websocket.send_json({"error": "unknown_message_type", "got": mtype})
+            except WebSocketDisconnect:
+                return
+
+        recv_task = asyncio.create_task(recv_loop())
+
+        # Periodic capture + processing loop
         interval = 15.0
         while True:
-            # 1) capture frame (offload blocking work)
             try:
                 data = await resolve_and_capture(path_or_url, source)
             except Exception as e:
@@ -263,30 +317,30 @@ async def session_driver(websocket: WebSocket, session_id: str):
                 await asyncio.sleep(interval)
                 continue
 
-            # if we got bytes (data) from resolve_and_capture, proceed
-
-            # 2) save snapshot asynchronously
+            # Save snapshot asynchronously
             try:
                 asyncio.create_task(save_bytes_snapshot(session_id, data))
             except Exception:
                 pass
 
-            # 3) send snapshot (in-memory) to Gemini stub to synthesize a Lyria prompt
+            # retain for interactive queries
+            last_snapshot = data
+
+            # Run Gemini with the periodic prompt
             prompt = await gemini_analyze_image(data, user_prompt)
 
-            # 4) ask Lyria stub to generate an audio chunk (simulated)
-            # audio_bytes = await lyria_generate_audio_stub(prompt)
-
-            # 5) send status update to client; in a real app we'd stream audio frames
             await websocket.send_json({"status": "snapshot_processed", "prompt": prompt})
-
-            # optional: send a tiny ping to keep WS alive
             await websocket.send_json({"status": "heartbeat"})
-
             await asyncio.sleep(interval)
 
     except WebSocketDisconnect:
         print(f"session ws disconnected {session_id}")
+    finally:
+        if recv_task is not None:
+            try:
+                recv_task.cancel()
+            except Exception:
+                pass
         
 
 
