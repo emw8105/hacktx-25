@@ -1,30 +1,55 @@
 "use client";
-
 import { Button } from "@/components/ui/button";
-import { Play, Search, Star, ExternalLink } from "lucide-react";
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 
 export default function HeroPage() {
   const videoRef = useRef<HTMLVideoElement>(null);
   const [isClient, setIsClient] = useState(false);
+  const [isOn, setIsOn] = useState(false);
+  const [rotation, setRotation] = useState(0);
+  const [isHovered, setIsHovered] = useState(false);
+  const animationRef = useRef<number | null>(null);
+  const lastTimeRef = useRef<number>(0);
 
   useEffect(() => {
     setIsClient(true);
     const video = videoRef.current;
     if (video) {
-      console.log('Video element found:', video);
-      console.log('Video src:', video.src);
-      console.log('Video readyState:', video.readyState);
-      
-      // Force play
       video.play().catch(console.error);
     }
   }, []);
 
+  // Handle rotation animation
+  useEffect(() => {
+    if (isOn) {
+      lastTimeRef.current = Date.now();
+      const animate = () => {
+        const now = Date.now();
+        const delta = now - lastTimeRef.current;
+        lastTimeRef.current = now;
+        
+        // 6 seconds per full rotation = 360deg / 6000ms = 0.06deg/ms
+        setRotation((prev) => (prev + (delta * 0.06)) % 360);
+        animationRef.current = requestAnimationFrame(animate);
+      };
+      animationRef.current = requestAnimationFrame(animate);
+    } else {
+      if (animationRef.current) {
+        cancelAnimationFrame(animationRef.current);
+      }
+    }
+
+    return () => {
+      if (animationRef.current) {
+        cancelAnimationFrame(animationRef.current);
+      }
+    };
+  }, [isOn]);
+
   return (
     <div className="min-h-screen bg-black relative overflow-hidden">
-      {/* Video Background */}
+      {/* Background Video */}
       <div className="absolute inset-0">
         {isClient && (
           <video
@@ -34,49 +59,114 @@ export default function HeroPage() {
             muted
             playsInline
             className="w-full h-full object-cover"
-            style={{ filter: 'blur(1px)', animationDuration: '20s' }}
-            onLoadStart={() => console.log('Video load started')}
-            onCanPlay={() => console.log('Video can play')}
-            onError={(e) => console.error('Video error:', e)}
-            onLoadedData={() => console.log('Video data loaded')}
+            style={{ filter: "blur(1px)" }}
             preload="auto"
           >
             <source src="/lyria_header.mp4" type="video/mp4" />
-            Your browser does not support the video tag.
           </video>
         )}
-        {/* Fallback gradient background - very subtle */}
-        <div className="absolute bottom-0 left-0 w-full h-1/3 bg-gradient-to-t from-teal-500/10 via-emerald-400/5 to-transparent"></div>
-        <div className="absolute bottom-0 right-0 w-1/2 h-1/3 bg-gradient-to-tl from-teal-400/8 via-transparent to-transparent"></div>
-        <div className="absolute bottom-0 left-0 w-1/2 h-1/3 bg-gradient-to-tr from-emerald-400/6 via-transparent to-transparent"></div>
       </div>
 
-      {/* Twinkling Stars Overlay */}
-      <div className="stars-container">
-        <div className="stars"></div>
-        <div className="stars2"></div>
-        <div className="stars3"></div>
-        <div className="stars4"></div>
+      {/* Button wrapper with inline styles to bypass any CSS conflicts */}
+      <div 
+        style={{ position: 'absolute', top: '60px', left: '48px', zIndex: 50 }}
+        onMouseEnter={() => setIsHovered(true)}
+        onMouseLeave={() => setIsHovered(false)}
+      >
+        {/* Record needle */}
+        <div
+          style={{
+            position: 'absolute',
+            top: '-15px',
+            right: '15px',
+            width: '4px',
+            height: '65px',
+            backgroundColor: 'rgba(148, 163, 184, 0.9)',
+            transformOrigin: 'top center',
+            transform: isOn ? 'rotate(2deg)' : 'rotate(-15deg)',
+            transition: 'transform 0.5s ease-out',
+            zIndex: 10,
+            boxShadow: '0 2px 8px rgba(0, 0, 0, 0.5)',
+          }}
+        >
+          {/* Needle tip */}
+          <div
+            style={{
+              position: 'absolute',
+              bottom: '-8px',
+              left: '50%',
+              transform: 'translateX(-50%)',
+              width: '0',
+              height: '0',
+              borderLeft: '5px solid transparent',
+              borderRight: '5px solid transparent',
+              borderTop: '10px solid rgba(148, 163, 184, 0.9)',
+            }}
+          />
+          {/* Needle base/pivot */}
+          <div
+            style={{
+              position: 'absolute',
+              top: '-10px',
+              left: '50%',
+              transform: 'translateX(-50%)',
+              width: '20px',
+              height: '20px',
+              borderRadius: '50%',
+              backgroundColor: 'rgba(71, 85, 105, 0.9)',
+              border: '2px solid rgba(148, 163, 184, 0.7)',
+            }}
+          />
+        </div>
+
+        <button
+          onClick={() => setIsOn((prev) => !prev)}
+          style={{
+            width: '80px',
+            height: '80px',
+            borderRadius: '50%',
+            overflow: 'hidden',
+            backgroundColor: 'rgba(0, 0, 0, 0.3)',
+            backdropFilter: 'blur(4px)',
+            border: '1px solid rgba(34, 211, 238, 0.5)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            transition: 'transform 0.3s',
+            cursor: 'pointer',
+            boxShadow: '0 0 20px rgba(34, 211, 238, 0.3)'
+          }}
+          onMouseEnter={(e) => e.currentTarget.style.transform = 'scale(1.1)'}
+          onMouseLeave={(e) => e.currentTarget.style.transform = 'scale(1)'}
+          onMouseDown={(e) => e.currentTarget.style.transform = 'scale(0.95)'}
+          onMouseUp={(e) => e.currentTarget.style.transform = 'scale(1.1)'}
+        >
+          <img
+            src="/record-icon.png"
+            alt="Record icon"
+            style={{
+              width: '100%',
+              height: '100%',
+              objectFit: 'cover',
+              borderRadius: '50%',
+              transform: `rotate(${rotation}deg)`,
+            }}
+          />
+        </button>
       </div>
 
-
-      {/* Main Hero Content */}
+      {/* Hero content */}
       <main className="relative z-10 flex flex-col items-center justify-center min-h-screen text-center px-6">
         <div className="max-w-4xl mx-auto">
-          {/* Main Title */}
           <h1 className="text-6xl md:text-8xl font-light text-white mb-6 tracking-tight">
             Earth2Echo
           </h1>
-          
-          {/* Subtitle */}
           <p className="text-xl md:text-2xl text-slate-300 mb-12 font-light">
             Where the universe finds its voice
           </p>
-          
-          {/* CTA Button */}
           <Link href="/streams">
-            <Button 
-              size="lg" 
+            <Button
+              size="lg"
               className="bg-gradient-to-r from-blue-500 to-cyan-400 hover:from-blue-600 hover:to-cyan-500 text-white px-8 py-4 text-lg font-medium rounded-full transition-all duration-300 hover:scale-105 shadow-lg shadow-blue-500/25"
             >
               Try Earth2Echo
@@ -84,7 +174,6 @@ export default function HeroPage() {
           </Link>
         </div>
       </main>
-
     </div>
   );
 }
