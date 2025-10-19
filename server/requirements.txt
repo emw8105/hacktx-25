@@ -5,7 +5,10 @@ aiofiles
 pydantic
 requests
 python-dotenv
+websockets
 yt-dlp
 ffmpeg-python
 imageio-ffmpeg
 google-genai
+google-generativeai
+google-auth
