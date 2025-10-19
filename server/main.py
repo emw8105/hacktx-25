@@ -24,7 +24,6 @@ import re
 VIDEOS = [
     {"id": "iss", "name": "ISS Livestream", "source": "https://www.youtube.com/watch?v=yf5cEJULZXk", "type": "stream"},
     {"id": "juno-probe", "name": "Juno Jupiter Stream", "source": "https://www.youtube.com/watch?v=gpXnp-YtN9Q", "type": "stream"},
-    {"id": "mars-2020", "name": "Mars Live Stream", "source": "https://www.youtube.com/watch?v=8sy2XXk_UwQ", "type": "stream"},
     {"id": "mars-asteroid", "name": "Mars Asteroid Collision Stream", "source": "https://www.youtube.com/watch?v=5HfKfMsMp3E", "type": "stream"},
     {"id": "meteor-shower", "name": "October Draconids Meteor Shower Stream", "source": "https://www.youtube.com/watch?v=w9MAeay2ZzU", "type": "stream"},
     {"id": "ut-telescope", "name": "UT Telescope", "source": "https://www.youtube.com/watch?v=EXAMPLE", "type": "video"}, # we'll replace this later
@@ -162,6 +161,7 @@ async def list_videos():
     return VIDEOS
 
 
+# 
 @app.post("/upload/file")
 async def upload_file(name: str = Form(...), file: UploadFile = File(...)):
     """Upload a local video file (e.g., mp4). Returns an id to use with snapshot/upload/{id}.
@@ -174,6 +174,7 @@ async def upload_file(name: str = Form(...), file: UploadFile = File(...)):
     _, ext = os.path.splitext(orig_name)
     ext = (ext or "").lower()
     # slug the provided name and append our standard timestamp
+    # notably, the video will NOT be added to the VIDEOS catalog, to share with others, clients can upload to youtube separately
     slug = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-") or "upload"
     ts = datetime.utcnow().strftime('%Y%m%d%H%M%S%f')
     saved_name = f"{slug}_{ts}{ext}"
