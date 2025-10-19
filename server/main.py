@@ -315,19 +315,49 @@ async def session_driver(websocket: WebSocket, session_id: str):
             audio_forward_task = asyncio.create_task(_forward_audio())
             await websocket.send_json({"status": "lyria_stream_started", "mode": getattr(lyria_stream, "mode", "unknown")})
             
-            # Apply initial prompt immediately if provided
+            # ⚡ CRITICAL FIX: Capture first frame and analyze BEFORE starting playback
+            # This ensures Lyria generates music based on the actual video content
+            # instead of a generic default prompt
             try:
-                if user_prompt:
-                    await lyria_apply_prompt(lyria_stream, user_prompt)
-                    await websocket.send_json({"type": "lyria_prompt_applied", "initial": True})
-                else:
-                    # Send default prompt if none provided
-                    await lyria_apply_prompt(lyria_stream, "Ambient, atmospheric music. Slow tempo, gentle melodies.")
+                # Capture initial frame
+                initial_offset = 0 if source in ("stream", "video") else current_offset
+                initial_frame = await resolve_and_capture(path_or_url, source, offset_seconds=initial_offset)
                 
-                # Set music generation config (optional but recommended)
+                # Build context label
+                ctx_label = None
+                if source in ("stream", "video"):
+                    ctx_label = entry.get("name") if entry else None
+                elif source == "upload":
+                    ctx_label = os.path.basename(path_or_url)
+                
+                # Analyze with Gemini to get detailed music prompt
+                analyzed_prompt = await gemini_analyze_image(
+                    initial_frame, user_prompt, ctx_label,
+                    api_key_override=gemini_key, model_override=gemini_model
+                )
+                
+                # Apply the analyzed prompt (much more detailed and context-aware)
+                await lyria_apply_prompt(lyria_stream, analyzed_prompt)
+                await websocket.send_json({"type": "lyria_prompt_applied", "initial": True, "prompt": analyzed_prompt[:100] + "..."})
+                
+                # Save initial snapshot
+                last_snapshot = initial_frame
+                try:
+                    asyncio.create_task(save_bytes_snapshot(session_id, initial_frame))
+                except Exception:
+                    pass
+                
+            except Exception as e:
+                # Fallback to user prompt or default if analysis fails
+                fallback_prompt = user_prompt if user_prompt else "Ambient, atmospheric music. Slow tempo, gentle melodies."
+                await lyria_apply_prompt(lyria_stream, fallback_prompt)
+                await websocket.send_json({"type": "lyria_prompt_applied", "initial": True, "error": str(e), "fallback": True})
+            
+            # Set music generation config
+            try:
                 await lyria_set_config(lyria_stream, bpm=80, temperature=0.7)
                     
-                # CRITICAL: Must call play() to start the music generation!
+                # NOW call play() with the proper analyzed prompt already applied
                 await lyria_control(lyria_stream, "play")
                 await websocket.send_json({"type": "lyria_playback_started"})
             except Exception as e:
