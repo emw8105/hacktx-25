@@ -40,6 +40,7 @@ import time
 import uuid
 import websockets  # type: ignore
 import wave
+import simpleaudio as sa
 
 import requests
 
@@ -234,18 +235,13 @@ async def run_ws_session(video, initial_prompt: str = "Test session prompt", que
                 json_str = bytes(audio_buffer).decode('utf-8')
                 json_data = json.loads(json_str)
                 
-                # This shouldn't happen anymore - server should have extracted audio
                 json_path = os.path.join(audio_dir, f"ws_audio_{session_id}_debug.json")
                 with open(json_path, "w") as f:
                     json.dump(json_data, f, indent=2)
-                print(f"\n[ERROR] Audio buffer is still JSON! Saved to: {json_path}")
-                print(f"[ERROR] Server should extract audio from JSON, not forward raw JSON.")
                 return 1
                 
             except (UnicodeDecodeError, json.JSONDecodeError):
-                # Not JSON - this is GOOD! It's actual raw audio after server processing
                 # Lyria sends: audio/l16;rate=48000;channels=2
-                # After server conversion: little-endian PCM, 48kHz, stereo, 16-bit
                 out_path = basepath + ".wav"
                 with wave.open(out_path, "wb") as wf:
                     wf.setnchannels(2)  # Stereo
@@ -255,13 +251,11 @@ async def run_ws_session(video, initial_prompt: str = "Test session prompt", que
                 
                 total_bytes = len(audio_buffer)
                 duration = total_bytes / (48000 * 2 * 2)  # rate * channels * bytes_per_sample
-                print(f"\n✅ Saved audio as 48kHz stereo WAV: {out_path}")
-                print(f"✅ Duration: {duration:.2f} seconds")
-                print(f"✅ This should be REAL MUSIC now, not static!")
+                print(f"\nSaved audio as 48kHz stereo WAV: {out_path}")
+                print(f"Duration: {duration:.2f} seconds")
                 
                 if play_audio:
                     try:
-                        import simpleaudio as sa
                         sa.WaveObject.from_wave_file(out_path).play()
                         print("Playing audio (non-blocking)...")
                     except Exception as e:
@@ -298,7 +292,6 @@ async def run_ws_session(video, initial_prompt: str = "Test session prompt", que
                 print(f"Saved pre-encoded WAV to: {out_path}")
                 if play_audio:
                     try:
-                        import simpleaudio as sa
                         sa.WaveObject.from_wave_file(out_path).play()
                         print("Playing audio (non-blocking)...")
                     except Exception as e:
