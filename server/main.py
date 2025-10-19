@@ -313,7 +313,15 @@ async def session_driver(websocket: WebSocket, session_id: str):
                         pass
 
             audio_forward_task = asyncio.create_task(_forward_audio())
-            await websocket.send_json({"status": "lyria_stream_started", "mode": getattr(lyria_stream, "mode", "unknown")})
+            
+            # Send status message, but catch if client disconnected
+            try:
+                await websocket.send_json({"status": "lyria_stream_started", "mode": getattr(lyria_stream, "mode", "unknown")})
+            except (WebSocketDisconnect, RuntimeError):
+                # Client disconnected immediately, clean up and return
+                if lyria_stream:
+                    lyria_stream.running = False
+                return
             
             # ⚡ CRITICAL FIX: Capture first frame and analyze BEFORE starting playback
             # This ensures Lyria generates music based on the actual video content
@@ -338,7 +346,13 @@ async def session_driver(websocket: WebSocket, session_id: str):
                 
                 # Apply the analyzed prompt (much more detailed and context-aware)
                 await lyria_apply_prompt(lyria_stream, analyzed_prompt)
-                await websocket.send_json({"type": "lyria_prompt_applied", "initial": True, "prompt": analyzed_prompt[:100] + "..."})
+                try:
+                    await websocket.send_json({"type": "lyria_prompt_applied", "initial": True, "prompt": analyzed_prompt[:100] + "..."})
+                except (WebSocketDisconnect, RuntimeError):
+                    # Client disconnected, stop processing
+                    if lyria_stream:
+                        lyria_stream.running = False
+                    return
                 
                 # Save initial snapshot
                 last_snapshot = initial_frame
@@ -351,7 +365,13 @@ async def session_driver(websocket: WebSocket, session_id: str):
                 # Fallback to user prompt or default if analysis fails
                 fallback_prompt = user_prompt if user_prompt else "Ambient, atmospheric music. Slow tempo, gentle melodies."
                 await lyria_apply_prompt(lyria_stream, fallback_prompt)
-                await websocket.send_json({"type": "lyria_prompt_applied", "initial": True, "error": str(e), "fallback": True})
+                try:
+                    await websocket.send_json({"type": "lyria_prompt_applied", "initial": True, "error": str(e), "fallback": True})
+                except (WebSocketDisconnect, RuntimeError):
+                    # Client disconnected, stop processing
+                    if lyria_stream:
+                        lyria_stream.running = False
+                    return
             
             # Set music generation config
             try:
@@ -359,11 +379,31 @@ async def session_driver(websocket: WebSocket, session_id: str):
                     
                 # NOW call play() with the proper analyzed prompt already applied
                 await lyria_control(lyria_stream, "play")
-                await websocket.send_json({"type": "lyria_playback_started"})
+                try:
+                    await websocket.send_json({"type": "lyria_playback_started"})
+                except (WebSocketDisconnect, RuntimeError):
+                    # Client disconnected, stop processing
+                    if lyria_stream:
+                        lyria_stream.running = False
+                    return
             except Exception as e:
-                await websocket.send_json({"type": "lyria_error", "error": str(e)})
+                try:
+                    await websocket.send_json({"type": "lyria_error", "error": str(e)})
+                except (WebSocketDisconnect, RuntimeError):
+                    # Client disconnected, stop processing
+                    if lyria_stream:
+                        lyria_stream.running = False
+                    return
         except Exception as e:
-            await websocket.send_json({"error": f"lyria_start_failed: {e}"})
+            # Client disconnected or other error - try to send error but don't fail if can't
+            try:
+                await websocket.send_json({"error": f"lyria_start_failed: {e}"})
+            except (WebSocketDisconnect, RuntimeError):
+                pass
+            # Clean up and return
+            if lyria_stream:
+                lyria_stream.running = False
+            return
 
         # Receiver task for user queries and prompt adjustments
         async def recv_loop():

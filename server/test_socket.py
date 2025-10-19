@@ -40,7 +40,14 @@ import time
 import uuid
 import websockets  # type: ignore
 import wave
-import simpleaudio as sa
+
+# Optional: simpleaudio for audio playback (not required for recording)
+try:
+    import simpleaudio as sa
+    HAS_SIMPLEAUDIO = True
+except ImportError:
+    HAS_SIMPLEAUDIO = False
+    print("Note: simpleaudio not installed - audio playback disabled (recording still works)")
 
 import requests
 
@@ -255,11 +262,14 @@ async def run_ws_session(video, initial_prompt: str = "Test session prompt", que
                 print(f"Duration: {duration:.2f} seconds")
                 
                 if play_audio:
-                    try:
-                        sa.WaveObject.from_wave_file(out_path).play()
-                        print("Playing audio (non-blocking)...")
-                    except Exception as e:
-                        print(f"Audio play failed (install simpleaudio): {e}")
+                    if HAS_SIMPLEAUDIO:
+                        try:
+                            sa.WaveObject.from_wave_file(out_path).play()
+                            print("Playing audio (non-blocking)...")
+                        except Exception as e:
+                            print(f"Audio play failed: {e}")
+                    else:
+                        print("Audio playback skipped (simpleaudio not installed)")
                         
         except Exception as e:
             print(f"Failed to save audio: {e}")
@@ -291,11 +301,14 @@ async def run_ws_session(video, initial_prompt: str = "Test session prompt", que
                     f.write(bytes(audio_buffer))
                 print(f"Saved pre-encoded WAV to: {out_path}")
                 if play_audio:
-                    try:
-                        sa.WaveObject.from_wave_file(out_path).play()
-                        print("Playing audio (non-blocking)...")
-                    except Exception as e:
-                        print(f"Audio play failed (install simpleaudio): {e}")
+                    if HAS_SIMPLEAUDIO:
+                        try:
+                            sa.WaveObject.from_wave_file(out_path).play()
+                            print("Playing audio (non-blocking)...")
+                        except Exception as e:
+                            print(f"Audio play failed: {e}")
+                    else:
+                        print("Audio playback skipped (simpleaudio not installed)")
             elif fmt in ("mp3", "ogg", "opus"):
                 # Save encoded audio as-is
                 ext = ".opus" if fmt == "opus" else f".{fmt}"

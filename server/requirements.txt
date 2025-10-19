@@ -4,6 +4,7 @@ python-multipart
 aiofiles
 pydantic
 requests
+aiohttp>=3.8.0
 python-dotenv
 websockets
 yt-dlp

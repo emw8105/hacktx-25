@@ -28,7 +28,8 @@ export default function StreamPage({ params }: StreamPageProps) {
   const [isClient, setIsClient] = useState(false);
   const [isControlsExpanded, setIsControlsExpanded] = useState(false);
   const wsRef = useRef<WebSocket | null>(null);
-  
+  const [streamId, setStreamId] = useState<string | null>(null);
+
   // Audio state
   const [isAudioPlaying, setIsAudioPlaying] = useState(false);
   const [isAudioConnecting, setIsAudioConnecting] = useState(false);
@@ -36,7 +37,7 @@ export default function StreamPage({ params }: StreamPageProps) {
   const [audioQueue, setAudioQueue] = useState<AudioBuffer[]>([]);
   const [isProcessingQuery, setIsProcessingQuery] = useState(false);
   const [userPromptActive, setUserPromptActive] = useState(false);
-  
+
   // Audio refs
   const audioContextRef = useRef<AudioContext | null>(null);
   const audioQueueRef = useRef<AudioBuffer[]>([]);
@@ -49,25 +50,33 @@ export default function StreamPage({ params }: StreamPageProps) {
     return match ? match[1] : null;
   };
 
+  // Extract the stream ID first
   useEffect(() => {
+    const extractId = async () => {
+      const { id } = await params;
+      setStreamId(id);
+    };
+    extractId();
+  }, [params]);
+
+  useEffect(() => {
+    if (!streamId) return;
+
     setIsClient(true);
     const initializeStream = async () => {
       try {
-        // Await params to get the id
-        const { id } = await params;
-        
         // Fetch video data
         const videos = await fetchVideos();
-        const video = videos.find(v => v.id === id);
-        
+        const video = videos.find(v => v.id === streamId);
+
         if (!video) {
           console.error('Video not found');
           setLoading(false);
           return;
         }
-        
+
         setCurrentVideo(video);
-        
+
         // Extract YouTube video ID if it's a YouTube URL
         if (video.source && video.source.includes('youtube.com')) {
           const videoId = extractYouTubeId(video.source);
@@ -76,11 +85,11 @@ export default function StreamPage({ params }: StreamPageProps) {
             console.log('YouTube video ID extracted:', videoId);
           }
         }
-        
+
         // Get initial snapshot for non-YouTube videos or as fallback
         try {
           console.log('Getting snapshot for video:', video.id, 'type:', video.type);
-          const snapshot = video.type === 'upload' 
+          const snapshot = video.type === 'upload'
             ? await getUploadSnapshot(video.id)
             : await getVideoSnapshot(video.id);
           console.log('Snapshot URL created:', snapshot);
@@ -89,17 +98,17 @@ export default function StreamPage({ params }: StreamPageProps) {
           console.error('Failed to get snapshot:', error);
           setSessionStatus('Failed to load video snapshot');
         }
-        
+
         // Create WebSocket connection
         const sessionId = `session-${Date.now()}`;
         const ws = new WebSocket(`ws://localhost:8000/ws/session/${sessionId}`);
-        
+
         ws.onopen = () => {
           console.log('WebSocket connected');
           setIsConnected(true);
           setSessionStatus('Connected');
         };
-        
+
         ws.onmessage = async (event) => {
           // Check if it's binary data (raw audio) - like test_socket.py
           if (event.data instanceof ArrayBuffer) {
@@ -107,7 +116,7 @@ export default function StreamPage({ params }: StreamPageProps) {
             await processAudioChunk(event.data);
             return;
           }
-          
+
           // Check if it's a Blob (also binary audio)
           if (event.data instanceof Blob) {
             console.log('Received blob audio data:', event.data.size, 'bytes');
@@ -115,20 +124,20 @@ export default function StreamPage({ params }: StreamPageProps) {
             await processAudioChunk(arrayBuffer);
             return;
           }
-          
+
           // Handle text/JSON messages (including base64 audio data)
           try {
             const data = JSON.parse(event.data);
             console.log('WebSocket message:', data);
-            
+
             // Check if this message contains audio data in serverContent
             if (data.serverContent && Array.isArray(data.serverContent)) {
               console.log('Found audio chunks in serverContent:', data.serverContent.length);
-              
+
               for (const chunk of data.serverContent) {
                 if (chunk.data && chunk.mimeType && chunk.mimeType.includes('audio')) {
                   console.log('Processing audio chunk:', chunk.mimeType, 'data length:', chunk.data.length);
-                  
+
                   // Decode base64 audio data
                   const binaryString = atob(chunk.data);
                   const arrayBuffer = new ArrayBuffer(binaryString.length);
@@ -136,13 +145,13 @@ export default function StreamPage({ params }: StreamPageProps) {
                   for (let i = 0; i < binaryString.length; i++) {
                     uint8Array[i] = binaryString.charCodeAt(i);
                   }
-                  
+
                   await processAudioChunk(arrayBuffer);
                 }
               }
               return;
             }
-            
+
             // Handle other JSON messages
             if (data.status === 'session_started') {
               setIsConnected(true);
@@ -173,7 +182,7 @@ export default function StreamPage({ params }: StreamPageProps) {
               }
             } else if (data.error) {
               console.error('WebSocket error:', data.error);
-              
+
               // Handle Gemini API errors gracefully
               if (data.error.includes('gemini failed')) {
                 setSessionStatus('AI analysis temporarily unavailable - audio continues');
@@ -187,20 +196,20 @@ export default function StreamPage({ params }: StreamPageProps) {
             console.log('Raw message:', event.data);
           }
         };
-        
+
         ws.onerror = (error) => {
           console.error('WebSocket error:', error);
           setSessionStatus('Connection error');
         };
-        
+
         ws.onclose = () => {
           console.log('WebSocket closed');
           setIsConnected(false);
           setSessionStatus('Disconnected');
         };
-        
+
         wsRef.current = ws;
-        
+
         // Wait for WebSocket to be ready and start streaming session
         try {
           // Wait for WebSocket to be open
@@ -219,7 +228,7 @@ export default function StreamPage({ params }: StreamPageProps) {
               reject(new Error('WebSocket connection failed'));
             };
           });
-          
+
           // Send start message
           ws.send(JSON.stringify({
             type: 'start',
@@ -231,22 +240,22 @@ export default function StreamPage({ params }: StreamPageProps) {
           console.error('Failed to start streaming session:', error);
           setSessionStatus('Failed to connect to stream');
         }
-        
+
       } catch (error) {
         console.error('Failed to initialize stream:', error);
       } finally {
         setLoading(false);
       }
     };
-    
+
     initializeStream();
-    
+
     return () => {
       if (wsRef.current) {
         wsRef.current.close();
       }
     };
-  }, [params]);
+  }, [streamId]); // Only depend on streamId, not params!
 
   const handleQuerySubmit = () => {
     if (query.trim() && wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
@@ -254,16 +263,16 @@ export default function StreamPage({ params }: StreamPageProps) {
       console.log("Sending query:", query);
       setIsProcessingQuery(true);
       setUserPromptActive(true);
-      
+
       // Send query message in the same format as test_socket.py
       const queryMessage = {
         type: 'query',
         text: query
       };
-      
+
       wsRef.current.send(JSON.stringify(queryMessage));
       setQuery("");
-      
+
       // Reset user prompt flag after 30 seconds to allow automatic snapshots again
       setTimeout(() => {
         setUserPromptActive(false);
@@ -286,7 +295,7 @@ export default function StreamPage({ params }: StreamPageProps) {
           volume: params.volume
         }
       };
-      
+
       console.log("Sending DJ parameters:", djMessage);
       wsRef.current.send(JSON.stringify(djMessage));
     }
@@ -308,19 +317,19 @@ export default function StreamPage({ params }: StreamPageProps) {
 
     try {
       console.log('Processing audio chunk:', arrayBuffer.byteLength, 'bytes');
-      
+
       // Match test_socket.py: Raw PCM audio at 48kHz, 16-bit, STEREO
       // Convert to WAV format for Web Audio API
       const wavData = createWavFile(arrayBuffer, 48000, 2); // 48kHz, stereo
       const wavBuffer = new ArrayBuffer(wavData.length);
       new Uint8Array(wavBuffer).set(wavData);
-      
+
       try {
         const audioBuffer = await ctx.decodeAudioData(wavBuffer);
         console.log('Successfully decoded raw PCM audio (48kHz stereo)');
-        
+
         audioQueueRef.current.push(audioBuffer);
-        
+
         // Play immediately if not already playing
         if (!sourceNodeRef.current) {
           playNextAudioChunk();
@@ -340,14 +349,14 @@ export default function StreamPage({ params }: StreamPageProps) {
     const length = pcmData.byteLength;
     const buffer = new ArrayBuffer(44 + length);
     const view = new DataView(buffer);
-    
+
     // WAV header
     const writeString = (offset: number, string: string) => {
       for (let i = 0; i < string.length; i++) {
         view.setUint8(offset + i, string.charCodeAt(i));
       }
     };
-    
+
     writeString(0, 'RIFF');
     view.setUint32(4, 36 + length, true);
     writeString(8, 'WAVE');
@@ -361,12 +370,12 @@ export default function StreamPage({ params }: StreamPageProps) {
     view.setUint16(34, 16, true); // bits per sample
     writeString(36, 'data');
     view.setUint32(40, length, true);
-    
+
     // Copy PCM data (16-bit little-endian)
     const pcmView = new Uint8Array(pcmData);
     const wavView = new Uint8Array(buffer, 44);
     wavView.set(pcmView);
-    
+
     return new Uint8Array(buffer);
   };
 
@@ -380,7 +389,7 @@ export default function StreamPage({ params }: StreamPageProps) {
     const source = ctx.createBufferSource();
     source.buffer = audioBuffer;
     source.connect(ctx.destination);
-    
+
     source.onended = () => {
       sourceNodeRef.current = null;
       // Play next chunk if available
@@ -410,7 +419,7 @@ export default function StreamPage({ params }: StreamPageProps) {
   // Cleanup function to stop all audio and connections
   const cleanup = () => {
     console.log('Manual cleanup triggered...');
-    
+
     // Stop audio playback immediately
     if (sourceNodeRef.current) {
       try {
@@ -422,11 +431,11 @@ export default function StreamPage({ params }: StreamPageProps) {
       }
       sourceNodeRef.current = null;
     }
-    
+
     // Clear audio queue
     audioQueueRef.current = [];
     console.log('Cleared audio queue');
-    
+
     // Close WebSocket connection immediately
     if (wsRef.current) {
       try {
@@ -438,7 +447,7 @@ export default function StreamPage({ params }: StreamPageProps) {
       }
       wsRef.current = null;
     }
-    
+
     // Close audio context
     if (audioContextRef.current) {
       try {
@@ -449,7 +458,7 @@ export default function StreamPage({ params }: StreamPageProps) {
       }
       audioContextRef.current = null;
     }
-    
+
     // Reset states
     setIsAudioPlaying(false);
     setIsConnected(false);
@@ -476,11 +485,11 @@ export default function StreamPage({ params }: StreamPageProps) {
 
     return () => {
       console.log('Cleaning up audio and WebSocket...');
-      
+
       // Remove event listeners
       window.removeEventListener('beforeunload', handleBeforeUnload);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
-      
+
       // Stop audio playback
       if (sourceNodeRef.current) {
         try {
@@ -491,10 +500,10 @@ export default function StreamPage({ params }: StreamPageProps) {
         }
         sourceNodeRef.current = null;
       }
-      
+
       // Clear audio queue
       audioQueueRef.current = [];
-      
+
       // Close WebSocket connection
       if (wsRef.current) {
         try {
@@ -506,7 +515,7 @@ export default function StreamPage({ params }: StreamPageProps) {
         }
         wsRef.current = null;
       }
-      
+
       // Close audio context
       if (audioContextRef.current) {
         try {
@@ -516,7 +525,7 @@ export default function StreamPage({ params }: StreamPageProps) {
         }
         audioContextRef.current = null;
       }
-      
+
       // Reset states
       setIsAudioPlaying(false);
       setIsConnected(false);
@@ -561,9 +570,8 @@ export default function StreamPage({ params }: StreamPageProps) {
       </div>
 
       {/* Main Content */}
-      <main className={`relative z-10 container mx-auto px-6 pt-20 transition-all duration-500 ${
-        isControlsExpanded ? 'pb-96' : 'pb-20'
-      }`}>
+      <main className={`relative z-10 container mx-auto px-6 pt-20 transition-all duration-500 ${isControlsExpanded ? 'pb-96' : 'pb-20'
+        }`}>
         <div className="max-w-6xl mx-auto">
           {/* Stream Header */}
           <div className="mb-8">
@@ -589,11 +597,10 @@ export default function StreamPage({ params }: StreamPageProps) {
                   <button
                     onClick={toggleAudio}
                     disabled={!isConnected}
-                    className={`flex items-center gap-2 px-3 py-1.5 rounded-full text-sm font-medium transition-all duration-300 ${
-                      isAudioPlaying
+                    className={`flex items-center gap-2 px-3 py-1.5 rounded-full text-sm font-medium transition-all duration-300 ${isAudioPlaying
                         ? 'bg-gradient-to-r from-blue-500 to-cyan-400 text-white shadow-lg shadow-blue-500/25'
                         : 'bg-white/10 text-slate-300 hover:bg-cyan-500/20 hover:text-cyan-400'
-                    } disabled:opacity-50 disabled:cursor-not-allowed`}
+                      } disabled:opacity-50 disabled:cursor-not-allowed`}
                   >
                     {isAudioPlaying ? (
                       <>
@@ -650,15 +657,15 @@ export default function StreamPage({ params }: StreamPageProps) {
                     allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
                     allowFullScreen
                     className="w-full h-full"
-                    style={{ 
+                    style={{
                       border: 'none',
                       outline: 'none'
                     }}
                   />
                 ) : snapshotUrl ? (
-                  <img 
-                    src={snapshotUrl} 
-                    alt="Video snapshot" 
+                  <img
+                    src={snapshotUrl}
+                    alt="Video snapshot"
                     className="w-full h-full object-cover"
                     onLoad={() => console.log('Snapshot loaded successfully')}
                     onError={(e) => {
@@ -686,7 +693,7 @@ export default function StreamPage({ params }: StreamPageProps) {
                   <div className="flex items-center justify-between">
                     <div className="flex items-center gap-2 text-blue-300">
                       <div className="w-2 h-2 bg-blue-400 rounded-full animate-pulse"></div>
-                      <span className="text-sm font-medium">User prompt active - automatic snapshots paused</span>
+                      <span className="text-sm font-medium">User prompt active</span>
                     </div>
                     <button
                       onClick={() => {
@@ -728,7 +735,7 @@ export default function StreamPage({ params }: StreamPageProps) {
       </main>
 
       {/* DJ Controls */}
-      <DJControls 
+      <DJControls
         onParameterChange={handleDJParameterChange}
         isConnected={isConnected}
         isPlaying={true}

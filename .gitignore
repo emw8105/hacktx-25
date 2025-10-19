@@ -2,6 +2,7 @@ __pycache__/
 snapshots/
 uploads/
 *.mp4
+*.wav
 .venv/
 !lyria_header.mp4
 

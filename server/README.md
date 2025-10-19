@@ -1,13 +1,15 @@
 HackTX-25 Backend - Live Music Generation System 🎵
 ===================================================
 
-This backend generates **real-time music** based on live video streams using:
+This backend generates **real-time music** based on live video streams AND space weather using:
 - **Gemini 2.0 Flash** for image analysis
 - **Lyria RealTime** for AI music generation via WebSocket
 - **FastAPI/Starlette** for continuous audio streaming
+- **NOAA Space Weather API** for real-time cosmic data
 
 ## System Architecture
 
+### Video-Driven Music
 ```
 YouTube/VOD Stream → Frame Capture (15s intervals) → Gemini Analysis
                                                             ↓
@@ -16,23 +18,40 @@ YouTube/VOD Stream → Frame Capture (15s intervals) → Gemini Analysis
 Frontend ← WebSocket Audio Stream ← Lyria RealTime (continuous)
 ```
 
+### Space Weather Ambient Piano (NEW!)
+```
+NOAA Space Weather APIs → Real-time Solar/Geomagnetic Data
+                                     ↓
+                          Format as Natural Description
+                                     ↓
+              "Solar wind is calm and slow, magnetic field stable..."
+                                     ↓
+                    Lyria RealTime (solo piano, ambient)
+                                     ↓
+        Frontend (Voyager Golden Record) ← WebSocket Audio Stream
+```
+
 **Key Features:**
+- ✅ **Two music modes:** Video-driven OR space weather ambient
 - ✅ Continuous music streaming (infinite, no time limits)
-- ✅ Smart transitions every 15 seconds based on video content
+- ✅ Smart transitions based on video content (15s) or space conditions (30s)
 - ✅ Real-time user queries to steer music
 - ✅ 48kHz stereo audio output
 - ✅ Timestamped recordings
+- ✅ **Space weather piano** for homepage ambient background
 
 ## What's Here
 
 ### Core Files
 - **`main.py`** – FastAPI WebSocket server with continuous streaming
 - **`gemini.py`** – Gemini 2.0 Flash + Lyria RealTime integration
+- **`space_weather.py`** – NOAA space weather data fetching (NEW!)
 - **`utils.py`** – Video frame capture (yt-dlp + ffmpeg)
 - **`requirements.txt`** – Python dependencies
 
 ### Test Clients
 - **`test_socket.py`** – Enhanced test client (45s, shows transitions)
+- **`test_space_weather.py`** – Space weather piano test client (NEW!)
 - **`continuous_test_client.py`** – Infinite streaming with PyAudio playback
 - **`continuous_recorder.py`** – Infinite recording with segmented files
 
@@ -60,6 +79,9 @@ python -m venv .venv
 **2. Install dependencies**
 ```powershell
 pip install -r requirements.txt
+
+# For space weather endpoint (optional)
+pip install aiohttp
 ```
 
 **3. Configure API key**
@@ -86,10 +108,13 @@ python main.py
 
 **6. Test it!**
 ```powershell
-# In another terminal
+# Test video-driven music (in another terminal)
 python test_socket.py
-
 # Output: music_YYYYMMDD_HHMMSS_sessionid.wav (45 seconds with ~3 transitions)
+
+# Test space weather piano (in another terminal)
+python test_space_weather.py
+# Output: space_weather_YYYYMMDD_HHMMSS_sessionid.wav (60 seconds, ~2 updates)
 ```
 
 ### Verify Setup
@@ -117,11 +142,20 @@ curl http://127.0.0.1:8000/videos
 - Requires `yt-dlp` and `ffmpeg`
 - Returns: JPEG image
 
-### WebSocket Endpoint
+**`GET /space-weather/current`** (NEW!)
+- Returns current space weather data (solar wind, geomagnetic activity, X-ray flux)
+- No authentication required (uses free NOAA APIs)
+- Returns: JSON with all current cosmic conditions
 
-**`WS /ws/session/{session_id}`**
+### WebSocket Endpoints
 
-The main continuous streaming endpoint. Connects to Lyria RealTime and streams audio indefinitely.
+#### **`WS /ws/session/{session_id}`** - Video-Driven Music
+
+The main continuous streaming endpoint for video-driven music. Connects to Lyria RealTime and streams audio indefinitely.
+
+#### **`WS /ws/space-weather/{session_id}`** - Space Weather Piano (NEW!)
+
+Ambient solo piano music driven by real-time space weather data. Perfect for homepage background with Voyager Golden Record visual. Updates every 30 seconds based on solar wind, geomagnetic activity, and solar flares.
 
 **Client → Server Messages:**
 
@@ -210,6 +244,21 @@ audio/music_20251019_143200_seg003.wav
 ...
 ```
 
+### Space Weather Piano (NEW!)
+```powershell
+# Test with 60 seconds (shows 2 space weather updates)
+python test_space_weather.py
+
+# Longer test (2 minutes, shows 4 updates)
+$env:AUDIO_DURATION = "120"
+python test_space_weather.py
+
+# Manual refresh during streaming
+# Connect via WebSocket and send: {"type": "refresh"}
+```
+
+**Output:** `audio/space_weather_20251019_143052_abc123.wav`
+
 ## How It Works
 
 ### Continuous Streaming Flow
@@ -264,6 +313,9 @@ When new prompts are applied:
 - `SEGMENT_LENGTH` - Recorder segment length (default: `60` seconds)
 - `VIDEO_ID` - Video to analyze (default: ISS livestream)
 - `VIDEO_SOURCE` - Source type: `stream` or `video` (default: `stream`)
+- `SPACE_WEATHER_INTERVAL` - Space weather update interval (default: `30` seconds)
+- `SNAPSHOT_INTERVAL` - Video frame capture interval (default: `15` seconds)
+- `MIN_PROMPT_GAP` - Minimum gap between prompt applications (default: `3` seconds)
 
 ### Backend Configuration
 
@@ -295,11 +347,20 @@ server/
 
 ## Documentation
 
+### Getting Started
 - **`../QUICKSTART.md`** - 5-minute setup guide
 - **`../SYSTEM_ARCHITECTURE.md`** - Complete technical overview
+
+### Feature Guides
+- **`SPACE_WEATHER_PIANO.md`** - Space weather ambient piano guide (NEW!)
 - **`../CONTINUOUS_STREAMING_GUIDE.md`** - Frontend integration guide
 - **`../CONTINUOUS_MUSIC_GUIDE.md`** - Continuous recording documentation
 - **`../TESTING_GUIDE.md`** - Testing and verification guide
+
+### Advanced Topics
+- **`../PROMPT_MANAGEMENT.md`** - Priority queue system
+- **`../USER_CONTEXT_SYSTEM.md`** - User preference persistence
+- **`../TEST_RESULTS.md`** - Testing findings and fixes
 
 ## Troubleshooting
 
