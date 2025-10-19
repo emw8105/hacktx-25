@@ -49,7 +49,7 @@ def main():
     video_id = chosen["id"]
     print(f"requesting snapshot for {video_id} (type={chosen.get('type')})")
 
-    endpoint = f"{BASE}/snapshot/stream/{video_id}"
+    endpoint = f"{BASE}/snapshot/videos/{video_id}"
     resp = requests.get(endpoint, timeout=30)
     print("snapshot status", resp.status_code)
     if resp.status_code == 200:

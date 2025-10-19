@@ -1,7 +1,6 @@
 import shlex
 import subprocess
 import asyncio
-import time
 import os
 import tempfile
 import requests

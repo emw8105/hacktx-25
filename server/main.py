@@ -1,4 +1,4 @@
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect, HTTPException
+from fastapi import FastAPI, WebSocket, WebSocketDisconnect, HTTPException, UploadFile, File, Form
 from fastapi.responses import Response
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
@@ -6,14 +6,18 @@ from typing import List, Optional
 import os
 import uvicorn
 import asyncio
+from datetime import datetime
 from utils import (
     save_bytes_snapshot,
+    async_save_file,
     ytdlp_extract_info,
     select_stream_url,
     ffmpeg_capture_frame as capture_frame_from_video,
     ffmpeg_copy_clip,
 )
 from gemini import gemini_analyze_image
+import uuid
+import re
 
 # Simple in-memory catalog for demo; replace with DB in production
 # contains Youtube livestream links AND youtube videos
@@ -46,6 +50,11 @@ class StreamInfo(BaseModel):
     name: str
     source: str
     type: Optional[str] = None
+
+
+class AddVideoRequest(BaseModel):
+    name: str
+    url: str
 
 
 def resolve_and_capture_sync(source_input: str, source_type: str, offset_seconds: Optional[int] = None):
@@ -153,25 +162,51 @@ async def list_videos():
     return VIDEOS
 
 
-@app.get("/snapshot/stream/{stream_id}")
-async def snapshot_stream(stream_id: str):
-    """Return a single JPEG frame from the current livestream. Requires `yt-dlp` and `ffmpeg`.
+@app.post("/upload/file")
+async def upload_file(name: str = Form(...), file: UploadFile = File(...)):
+    """Upload a local video file (e.g., mp4). Returns an id to use with snapshot/upload/{id}.
 
-    If the tools are not available or an error occurs, an error JSON will be returned.
+    We store files under UPLOAD_DIR using the saved filename as the id. This keeps
+    WebSocket compatibility which expects the upload id to be the filename.
     """
-    stream = next((s for s in VIDEOS if s["id"] == stream_id), None)
-    if not stream:
-        raise HTTPException(status_code=404, detail="stream not found")
-    try:
-        data = await resolve_and_capture(stream["source"], stream.get("type", "stream"), offset_seconds=0)
-        # save in background and return bytes directly
-        try:
-            asyncio.create_task(save_bytes_snapshot(stream_id, data))
-        except Exception:
-            pass
-        return Response(content=data, media_type="image/jpeg")
-    except HTTPException as e:
-        raise
+    # derive extension
+    orig_name = file.filename or "uploaded.bin"
+    _, ext = os.path.splitext(orig_name)
+    ext = (ext or "").lower()
+    # slug the provided name and append our standard timestamp
+    slug = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-") or "upload"
+    ts = datetime.utcnow().strftime('%Y%m%d%H%M%S%f')
+    saved_name = f"{slug}_{ts}{ext}"
+    out_path = os.path.join(UPLOAD_DIR, saved_name)
+    content = await file.read()
+    await async_save_file(out_path, content)
+    return {"id": saved_name, "filename": orig_name, "name": name, "bytes": len(content)}
+
+
+@app.post("/videos/custom", response_model=StreamInfo)
+async def add_custom_video(payload: AddVideoRequest):
+    """Register a custom YouTube link in the in-memory catalog. Type is inferred via yt-dlp.
+
+    This allows clients to later call /snapshot/stream/{id} using the returned id.
+    """
+    # infer type via yt-dlp if possible
+    info = ytdlp_extract_info(payload.url)
+    is_live = bool(info.get("is_live", False)) if info else False
+    vtype = "stream" if is_live else "video"
+    # make a simple slug id; ensure uniqueness
+    slug = re.sub(r"[^a-z0-9]+", "-", payload.name.lower()).strip("-") or "item"
+    existing_ids = {v["id"] for v in VIDEOS}
+    base = slug
+    i = 0
+    while slug in existing_ids:
+        i += 1
+        slug = f"{base}-{i}"
+        if i > 5:
+            slug = f"{base}-{uuid.uuid4().hex[:8]}"
+            break
+    entry = {"id": slug, "name": payload.name, "source": payload.url, "type": vtype}
+    VIDEOS.append(entry)
+    return entry
 
 
 @app.websocket("/ws/session/{session_id}")
@@ -251,6 +286,50 @@ async def session_driver(websocket: WebSocket, session_id: str):
 
     except WebSocketDisconnect:
         print(f"session ws disconnected {session_id}")
+        
+
+
+############ ONLY USED FOR TESTING PURPOSES #############
+# the real data will get passed straight to the currently unwritten logic
+@app.get("/snapshot/videos/{video_id}")
+async def snapshot_video(video_id: str):
+    """Return a single JPEG frame from the current livestream. Requires `yt-dlp` and `ffmpeg`.
+
+    If the tools are not available or an error occurs, an error JSON will be returned.
+    """
+    video = next((s for s in VIDEOS if s["id"] == video_id), None)
+    if not video:
+        raise HTTPException(status_code=404, detail="video not found")
+    try:
+        data = await resolve_and_capture(video["source"], video.get("type", "stream"), offset_seconds=0)
+        # save in background and return bytes directly
+        try:
+            asyncio.create_task(save_bytes_snapshot(video_id, data))
+        except Exception:
+            pass
+        return Response(content=data, media_type="image/jpeg")
+    except HTTPException as e:
+        raise
+
+@app.get("/snapshot/upload/{upload_id}")
+async def snapshot_upload(upload_id: str):
+    """Snapshot a frame from an uploaded local video by its upload id (the saved filename).
+
+    The snapshot offset is fixed internally (no user-provided seconds) to keep behavior consistent.
+    """
+    path = os.path.join(UPLOAD_DIR, upload_id)
+    if not os.path.exists(path):
+        raise HTTPException(status_code=404, detail="upload not found")
+    try:
+        data = await resolve_and_capture(path, "upload", offset_seconds=None)
+        try:
+            asyncio.create_task(save_bytes_snapshot(upload_id, data))
+        except Exception:
+            pass
+        return Response(content=data, media_type="image/jpeg")
+    except HTTPException:
+        raise
+
 
 if __name__ == "__main__":
     uvicorn.run("main:app", host="0.0.0.0", port=8000, reload=True)
