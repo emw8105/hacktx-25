@@ -1,11 +1,11 @@
 import type { Metadata } from "next";
-import { Libre_Baskerville } from "next/font/google";
+import { Lexend_Deca } from "next/font/google";
 import "./globals.css";
 
-const libreBaskerville = Libre_Baskerville({
-  weight: ["400", "700"],
-  style: ["normal", "italic"],
-  variable: "--font-libre-baskerville",
+const lexendDeca = Lexend_Deca({
+  weight: ["300", "400", "500", "600", "700"],
+  style: ["normal"],
+  variable: "--font-lexend-deca",
   subsets: ["latin"],
 });
 
@@ -20,9 +20,9 @@ export default function RootLayout({
   children: React.ReactNode;
 }>) {
   return (
-    <html lang="en">
+    <html lang="en" className="bg-slate-950">
       <body
-        className={`${libreBaskerville.variable} font-serif antialiased`}
+        className={`${lexendDeca.variable} font-sans antialiased bg-slate-950 min-h-screen`}
       >
         {children}
       </body>

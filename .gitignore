@@ -2,6 +2,7 @@ __pycache__/
 snapshots/
 uploads/
 *.mp4
+.venv/
 
 # dependencies
 /node_modules
