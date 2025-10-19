@@ -4,7 +4,7 @@ import { Navigation } from "@/components/navigation";
 import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Send, Users, Loader2, Image as ImageIcon, Play, Pause, Volume2, VolumeX } from "lucide-react";
+import { Send, Users, Loader2, Image as ImageIcon, Play, Pause, Volume2, VolumeX, Download } from "lucide-react";
 import { useState, useEffect, useRef, useCallback } from "react";
 import { createWebSocketConnection, startStreamingSession, getVideoSnapshot, getUploadSnapshot, fetchVideos, waitForWebSocketReady, type Video } from "@/lib/api";
 import DJControls, { type DJParameters } from "@/components/dj-controls";
@@ -29,6 +29,7 @@ export default function StreamPage({ params }: StreamPageProps) {
   const [isControlsExpanded, setIsControlsExpanded] = useState(false);
   const wsRef = useRef<WebSocket | null>(null);
   const [streamId, setStreamId] = useState<string | null>(null);
+  const [currentSessionId, setCurrentSessionId] = useState<string | null>(null);
 
   // Audio state
   const [isAudioPlaying, setIsAudioPlaying] = useState(false);
@@ -113,6 +114,7 @@ export default function StreamPage({ params }: StreamPageProps) {
 
         // Create WebSocket connection
         const sessionId = `session-${Date.now()}`;
+        setCurrentSessionId(sessionId);
         const ws = new WebSocket(`ws://localhost:8000/ws/session/${sessionId}`);
 
         ws.onopen = () => {
@@ -567,6 +569,47 @@ export default function StreamPage({ params }: StreamPageProps) {
     console.log('User manually ended prompt period');
   }, []);
 
+  // Download latest audio file from server
+  const handleDownloadAudio = useCallback(async () => {
+    try {
+      // Use current session ID if available, otherwise fall back to latest
+      const endpoint = currentSessionId
+        ? `http://localhost:8000/audio/current/${currentSessionId}`
+        : 'http://localhost:8000/audio/latest';
+
+      const response = await fetch(endpoint);
+      if (!response.ok) {
+        console.error('Failed to download audio:', response.statusText);
+        alert('No audio file available for download yet. Please wait for the session to generate some music first.');
+        return;
+      }
+
+      // Get filename from Content-Disposition header
+      const contentDisposition = response.headers.get('Content-Disposition');
+      let filename = 'music.wav';
+      if (contentDisposition) {
+        const match = contentDisposition.match(/filename="(.+)"/);
+        if (match) filename = match[1];
+      }
+
+      // Download the file
+      const blob = await response.blob();
+      const url = window.URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      window.URL.revokeObjectURL(url);
+      document.body.removeChild(a);
+
+      console.log('Audio downloaded successfully:', filename);
+    } catch (error) {
+      console.error('Error downloading audio:', error);
+      alert('Failed to download audio file. Please try again.');
+    }
+  }, [currentSessionId]);
+
   // Cleanup audio and WebSocket on unmount
   useEffect(() => {
     const handleBeforeUnload = () => {
@@ -714,8 +757,8 @@ export default function StreamPage({ params }: StreamPageProps) {
                     onClick={toggleMute}
                     disabled={!isConnected}
                     className={`flex items-center gap-2 px-3 py-1.5 rounded-full text-sm font-medium transition-all duration-300 ${isMuted
-                        ? 'bg-red-500/20 text-red-400 hover:bg-red-500/30'
-                        : 'bg-white/10 text-slate-300 hover:bg-slate-700'
+                      ? 'bg-red-500/20 text-red-400 hover:bg-red-500/30'
+                      : 'bg-white/10 text-slate-300 hover:bg-slate-700'
                       } disabled:opacity-50 disabled:cursor-not-allowed`}
                   >
                     {isMuted ? (
@@ -729,6 +772,13 @@ export default function StreamPage({ params }: StreamPageProps) {
                         <span>Mute</span>
                       </>
                     )}
+                  </button>
+                  <button
+                    onClick={handleDownloadAudio}
+                    className="flex items-center gap-2 px-3 py-1.5 rounded-full text-sm font-medium bg-gradient-to-r from-green-500 to-emerald-400 text-white hover:from-green-600 hover:to-emerald-500 shadow-lg shadow-green-500/25 transition-all duration-300"
+                  >
+                    <Download className="w-4 h-4" />
+                    <span>Download</span>
                   </button>
                   <button
                     onClick={handleDebugClick}

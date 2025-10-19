@@ -1,11 +1,12 @@
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect, HTTPException, UploadFile, File, Form
-from fastapi.responses import Response
+from fastapi.responses import Response, FileResponse
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 from typing import List, Optional
 import os
 import uvicorn
 import asyncio
+import wave
 from datetime import datetime
 from utils import (
     save_bytes_snapshot,
@@ -39,6 +40,12 @@ VIDEOS = [
 
 UPLOAD_DIR = os.path.join(os.path.dirname(__file__), "uploads")
 os.makedirs(UPLOAD_DIR, exist_ok=True)
+
+AUDIO_DIR = os.path.join(os.path.dirname(__file__), "audio_sessions")
+os.makedirs(AUDIO_DIR, exist_ok=True)
+
+# Track audio buffers per session for download later
+session_audio_buffers = {}
 
 app = FastAPI(title="HackTX-25 Celestial Audio Server")
 
@@ -283,6 +290,9 @@ async def session_driver(websocket: WebSocket, session_id: str):
 
         await websocket.send_json({"status": "session_started", "session_id": session_id})
 
+        # Initialize audio buffer for this session
+        session_audio_buffers[session_id] = bytearray()
+
         # Hold onto the last snapshot for ad-hoc queries
         last_snapshot: Optional[bytes] = None
 
@@ -304,6 +314,9 @@ async def session_driver(websocket: WebSocket, session_id: str):
                     async for chunk in audio_gen:
                         # Send raw audio bytes to client; client can decode/play
                         await websocket.send_bytes(chunk)
+                        # Also buffer for download later
+                        if session_id in session_audio_buffers:
+                            session_audio_buffers[session_id].extend(chunk)
                 except WebSocketDisconnect:
                     return
                 except Exception as e:
@@ -577,6 +590,160 @@ async def session_driver(websocket: WebSocket, session_id: str):
         except Exception:
             pass
         
+        # Save buffered audio to WAV file
+        if session_id in session_audio_buffers:
+            audio_buffer = session_audio_buffers[session_id]
+            if len(audio_buffer) > 0:
+                try:
+                    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+                    filename = f"music_{timestamp}_{session_id}.wav"
+                    filepath = os.path.join(AUDIO_DIR, filename)
+                    
+                    # Lyria audio is 48kHz stereo PCM (16-bit)
+                    with wave.open(filepath, 'wb') as wf:
+                        wf.setnchannels(2)  # stereo
+                        wf.setsampwidth(2)  # 16-bit = 2 bytes
+                        wf.setframerate(48000)  # 48kHz
+                        wf.writeframes(bytes(audio_buffer))
+                    
+                    print(f"Saved audio session to: {filepath}")
+                except Exception as e:
+                    print(f"Failed to save audio for session {session_id}: {e}")
+            
+            # Clean up the buffer
+            del session_audio_buffers[session_id]
+        
+
+
+@app.get("/audio/current/{session_id}")
+async def download_current_session(session_id: str):
+    """Download the audio from a currently active session (or completed session).
+    
+    This creates a WAV file from the buffered audio without closing the connection.
+    """
+    if session_id not in session_audio_buffers:
+        # Check if there's a saved file for this session
+        try:
+            for filename in os.listdir(AUDIO_DIR):
+                if session_id in filename and filename.endswith('.wav'):
+                    filepath = os.path.join(AUDIO_DIR, filename)
+                    return FileResponse(
+                        filepath,
+                        media_type="audio/wav",
+                        filename=filename,
+                        headers={
+                            "Content-Disposition": f'attachment; filename="{filename}"'
+                        }
+                    )
+        except Exception:
+            pass
+        raise HTTPException(status_code=404, detail="Session not found or no audio recorded yet")
+    
+    audio_buffer = session_audio_buffers[session_id]
+    if len(audio_buffer) == 0:
+        raise HTTPException(status_code=404, detail="No audio data recorded for this session yet")
+    
+    # Create WAV file in memory or save temporarily
+    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    filename = f"music_{timestamp}_{session_id}.wav"
+    filepath = os.path.join(AUDIO_DIR, filename)
+    
+    try:
+        # Save the current buffer state (doesn't clear it)
+        with wave.open(filepath, 'wb') as wf:
+            wf.setnchannels(2)  # stereo
+            wf.setsampwidth(2)  # 16-bit = 2 bytes
+            wf.setframerate(48000)  # 48kHz
+            wf.writeframes(bytes(audio_buffer))
+        
+        return FileResponse(
+            filepath,
+            media_type="audio/wav",
+            filename=filename,
+            headers={
+                "Content-Disposition": f'attachment; filename="{filename}"'
+            }
+        )
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Failed to create audio file: {e}")
+
+
+@app.get("/audio/list")
+async def list_audio_files():
+    """List all saved audio files."""
+    try:
+        files = []
+        for filename in os.listdir(AUDIO_DIR):
+            if filename.endswith('.wav'):
+                filepath = os.path.join(AUDIO_DIR, filename)
+                stat = os.stat(filepath)
+                files.append({
+                    "filename": filename,
+                    "size": stat.st_size,
+                    "created": datetime.fromtimestamp(stat.st_ctime).isoformat(),
+                    "modified": datetime.fromtimestamp(stat.st_mtime).isoformat(),
+                })
+        # Sort by creation time, newest first
+        files.sort(key=lambda x: x["created"], reverse=True)
+        return {"files": files}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Failed to list audio files: {e}")
+
+
+@app.get("/audio/download/{filename}")
+async def download_audio(filename: str):
+    """Download a saved audio file."""
+    # Security: only allow .wav files and prevent path traversal
+    if not filename.endswith('.wav') or '/' in filename or '\\' in filename or '..' in filename:
+        raise HTTPException(status_code=400, detail="Invalid filename")
+    
+    filepath = os.path.join(AUDIO_DIR, filename)
+    if not os.path.exists(filepath):
+        raise HTTPException(status_code=404, detail="Audio file not found")
+    
+    return FileResponse(
+        filepath,
+        media_type="audio/wav",
+        filename=filename,
+        headers={
+            "Content-Disposition": f'attachment; filename="{filename}"'
+        }
+    )
+
+
+@app.get("/audio/latest")
+async def get_latest_audio():
+    """Get the most recently created audio file."""
+    try:
+        files = []
+        for filename in os.listdir(AUDIO_DIR):
+            if filename.endswith('.wav'):
+                filepath = os.path.join(AUDIO_DIR, filename)
+                stat = os.stat(filepath)
+                files.append({
+                    "filename": filename,
+                    "filepath": filepath,
+                    "created": stat.st_ctime,
+                })
+        
+        if not files:
+            raise HTTPException(status_code=404, detail="No audio files found")
+        
+        # Get the most recent file
+        latest = max(files, key=lambda x: x["created"])
+        
+        return FileResponse(
+            latest["filepath"],
+            media_type="audio/wav",
+            filename=latest["filename"],
+            headers={
+                "Content-Disposition": f'attachment; filename="{latest["filename"]}"'
+            }
+        )
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Failed to get latest audio: {e}")
 
 
 ############ ONLY USED FOR TESTING PURPOSES #############
