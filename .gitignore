@@ -3,3 +3,4 @@ snapshots/
 uploads/
 *.mp4
 .env
+audio/

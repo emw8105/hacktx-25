@@ -1,110 +1,103 @@
-"""Helpers for interacting with Gemini and Lyria.
+"""Real integrations for Gemini (vision → prompt) and Lyria (WebSocket audio).
 
-This module provides a real Gemini integration (via google-generativeai) with a
-safe fallback when the API key is missing or errors occur, plus Lyria stubs to
-simulate realtime audio and prompt adjustments.
+This module intentionally has no mock or offline fallbacks. If configuration is
+missing or a network call fails, the functions will raise so the caller can
+surface a clear error to the client. All heavy/optional imports are lazy to
+avoid import-time crashes when dependencies aren't installed yet.
 """
+
+from __future__ import annotations
+
 import asyncio
 import os
 import json
 import base64
 from typing import Optional
 
-import google.generativeai as genai
-from google.generativeai import types as gemini_types
-# Lazy-import google.genai and websockets where needed to avoid hard import failures
-try:
-    import dotenv
-    dotenv.load_dotenv()
-except Exception:
-    pass
+import dotenv
 
+dotenv.load_dotenv()
+
+# Environment configuration
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
+print("GEMINI_API_KEY:", "set" if GEMINI_API_KEY else "NOT set")
+GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-2.0-flash")
+GOOGLE_CLOUD_PROJECT= os.getenv("GOOGLE_CLOUD_PROJECT") or os.getenv("GCP_PROJECT_ID")
+print("GOOGLE_CLOUD_PROJECT:", GOOGLE_CLOUD_PROJECT or "NOT set")
 
-_gemini_ready = False
-_gemini_model: Optional[genai.GenerativeModel] = None
-if GEMINI_API_KEY:
+LYRIA_WS_URL = os.getenv("LYRIA_WS_URL")
+# If your WS needs API key in query (?key=...), set GEMINI_API_KEY as above.
+# If your WS expects OAuth Bearer (Vertex token), set one of these:
+LYRIA_BEARER = (
+    os.getenv("LYRIA_BEARER")
+    or os.getenv("VERTEX_TOKEN")
+    or os.getenv("GOOGLE_OAUTH_ACCESS_TOKEN")
+)
+
+
+async def gemini_analyze_image(
+    image_bytes: bytes,
+    user_prompt: str,
+    label: Optional[str] = None,
+    *,
+    api_key_override: Optional[str] = None,
+    model_override: Optional[str] = None,
+) -> str:
+    """Analyze an image with Gemini and return a concise music prompt string.
+
+    Requirements:
+    - GEMINI_API_KEY or GOOGLE_API_KEY must be set in env.
+    - google-generativeai must be installed.
+    """
+    api_key = api_key_override or GEMINI_API_KEY
+    if not api_key:
+        raise RuntimeError("Gemini API key missing (set GEMINI_API_KEY or GOOGLE_API_KEY)")
+
     try:
-        genai.configure(api_key=GEMINI_API_KEY)
-        _gemini_model = genai.GenerativeModel("gemini-2.0-flash")
-        _gemini_ready = True
-    except Exception as _e:
-        _gemini_ready = False
+        import google.generativeai as genai  # lazy import
+    except Exception as e:
+        raise RuntimeError("google-generativeai is not installed") from e
 
-async def gemini_analyze_image(image_bytes: bytes, user_prompt: str) -> str:
-    """Analyze an image and return a prompt suitable for Lyria.
+    # Configure per-call to avoid global side-effects across reloads
+    genai.configure(api_key=api_key)
+    model = genai.GenerativeModel(model_override or GEMINI_MODEL)
 
-    Uses Gemini when configured; otherwise falls back to a deterministic hint so
-    the rest of the system behaves predictably during development.
-    """
-    if _gemini_ready and _gemini_model is not None:
-        try:
-            return await analyze_image_with_gemini(image_bytes, user_prompt)
-        except Exception as _err:
-            # Fall through to stub if Gemini errors
-            pass
-
-    # Fallback stub
-    await asyncio.sleep(0.1)
-    hint = "ambient cinematic textures, gentle pads, evolving arpeggios"
-    return f"{user_prompt} — {hint}" if user_prompt else hint
-
-# lyria api call as well
-
-async def analyze_image_with_gemini(image_bytes: bytes, user_prompt: str) -> str:
-    """Call Gemini to analyze the image and produce a music prompt.
-
-    This function offloads the blocking SDK call to a worker thread to keep the
-    event loop responsive.
-    """
-    if not _gemini_ready or _gemini_model is None:
-        raise RuntimeError("Gemini not configured")
-
-    image_part = gemini_types.Part.from_bytes(data=image_bytes, mime_type="image/jpeg")
-
+    image_part = {"mime_type": "image/jpeg", "data": image_bytes}
     prompt_text = (
-        "Please analyze this image and suggest a musical mood and style. Consider: "
-        "1. The emotional atmosphere (peaceful, dramatic, mysterious, etc.). "
-        "2. Potential musical genres that would match the scene. "
-        "3. Specific musical elements (tempo, instruments, dynamics). "
-        "4. Any celestial or astronomical elements that could influence the sound. "
-        "Feel free to use these Instruments: 303 Acid Bass, 808 Hip Hop Beat, Accordion, Alto Saxophone, Bagpipes, Balalaika Ensemble, Banjo, Bass Clarinet, Bongos, Boomy Bass, Bouzouki, Buchla Synths, Cello, Charango, Clavichord, Conga Drums, Didgeridoo, Dirty Synths, Djembe, Drumline, Dulcimer, Fiddle, Flamenco Guitar, Funk Drums, Glockenspiel, Guitar, Hang Drum, Harmonica, Harp, Harpsichord, Hurdy-gurdy, Kalimba, Koto, Lyre, Mandolin, Maracas, Marimba, Mbira, Mellotron, Metallic Twang, Moog Oscillations, Ocarina, Persian Tar, Pipa, Precision Bass, Ragtime Piano, Rhodes Piano, Shamisen, Shredding Guitar, Sitar, Slide Guitar, Smooth Pianos, Spacey Synths, Steel Drum, Synth Pads, Tabla, TR-909 Drum Machine, Trumpet, Tuba, Vibraphone, Viola Ensemble, Warm Acoustic Guitar, Woodwinds. "
-        "These Music Genres: Acid Jazz, Afrobeat, Alternative Country, Baroque, Bengal Baul, Bhangra, Bluegrass, Blues Rock, Bossa Nova, Breakbeat, Celtic Folk, Chillout, Chiptune, Classic Rock, Contemporary R&B, Cumbia, Deep House, Disco Funk, Drum & Bass, Dubstep, EDM, Electro Swing, Funk Metal, G-funk, Garage Rock, Glitch Hop, Grime, Hyperpop, Indian Classical, Indie Electronic, Indie Folk, Indie Pop, Irish Folk, Jam Band, Jamaican Dub, Jazz Fusion, Latin Jazz, Lo-Fi Hip Hop, Marching Band, Merengue, New Jack Swing, Minimal Techno, Moombahton, Neo-Soul, Orchestral Score, Piano Ballad, Polka, Post-Punk, 60s Psychedelic Rock, Psytrance, R&B, Reggae, Reggaeton, Renaissance Music, Salsa, Shoegaze, Ska, Surf Rock, Synthpop, Techno, Trance, Trap Beat, Trip Hop, Vaporwave, Witch house. "
-        "And these Moods: Acoustic Instruments, Ambient, Bright Tones, Chill, Crunchy Distortion, Danceable, Dreamy, Echo, Emotional, Ethereal Ambience, Experimental, Fat Beats, Funky, Glitchy Effects, Huge Drop, Live Performance, Lo-fi, Ominous Drone, Psychedelic, Rich Orchestration, Saturated Tones, Subdued Melody, Sustained Chords, Swirling Phasers, Tight Groove, Unsettling, Upbeat, Virtuoso, Weird Noises. "
+        (f"Context: {label}. " if label else "")
+        + "Describe the visible scene in one paragraph, then propose a single detailed music prompt (genre, mood, tempo, instruments) that best fits this frame."
     )
     if user_prompt:
-        prompt_text += f" Also consider these user requests: {user_prompt}"
+        prompt_text += f" Also incorporate these user wishes: {user_prompt}"
 
     def _call():
-        return _gemini_model.generate_content([prompt_text, image_part])
+        return model.generate_content([prompt_text, image_part])
 
-    # Offload to thread to avoid blocking event loop
-    response = await asyncio.to_thread(_call)
-    return getattr(response, "text", "") or ""
-    
+    resp = await asyncio.to_thread(_call)
+    text = getattr(resp, "text", "").strip()
+    if not text:
+        raise RuntimeError("Gemini returned no text")
+    return text
+
 
 class LyriaStream:
-    """Placeholder for a Lyria streaming session.
+    """Holds Lyria RealTime WebSocket connection and audio queue for streaming bytes."""
 
-    In a real implementation, this would hold the WebSocket/stream handle and any
-    state required to push control messages (prompt adjustments) and read audio frames.
-    """
     def __init__(self, session_id: str):
         self.session_id = session_id
         self.running = True
-        # Real connection fields (used when LYRIA_WS_URL is configured)
+        self.mode = "lyria-realtime-ws"
+        self.last_error: Optional[str] = None
         self.ws = None  # type: ignore[assignment]
-        self._recv_task = None
-        self._audio_q = None
-        # genai live session
-        self._genai_client = None
-        self._genai_session = None  # session context object
+        self._recv_task: Optional[asyncio.Task] = None
+        self._audio_q: Optional[asyncio.Queue[bytes]] = None
 
     async def close(self):
         self.running = False
         try:
             if self._recv_task:
                 self._recv_task.cancel()
+                await asyncio.sleep(0.1)  # Let task clean up
         except Exception:
             pass
         try:
@@ -112,233 +105,225 @@ class LyriaStream:
                 await self.ws.close()
         except Exception:
             pass
-        # Close genai live session if any
-        try:
-            if self._genai_session:
-                # Graceful exit of async context
-                await self._genai_session.__aexit__(None, None, None)
-        except Exception:
-            pass
 
 
-async def lyria_connect_and_stream(session_id: str):
-    """Legacy helper kept for compatibility: async generator yielding audio chunks.
-
-    Prefer using `lyria_start_stream` which returns the stream handle and generator.
+async def lyria_start_stream(
+    session_id: str,
+    *,
+    url: Optional[str] = None,
+    bearer: Optional[str] = None,
+    append_key: Optional[str] = None,
+    message_format: Optional[str] = None,
+    project_id: Optional[str] = None,
+):
+    """Connect to Lyria RealTime WebSocket for live music generation.
+    
+    Uses the Live Music API WebSocket protocol documented at:
+    wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1alpha.GenerativeService.BidiGenerateMusic
+    
+    Protocol flow:
+    1. Connect to WebSocket with ?key=API_KEY
+    2. Send setup message with model name
+    3. Send weighted prompts via client_content
+    4. Send music_generation_config (optional)
+    5. Send playback_control: play to start generation
+    6. Receive audio chunks from server_content.audio_chunks[]
+    
+    Env expected:
+    - GEMINI_API_KEY: Your Gemini API key for authentication
     """
-    stream, gen = await lyria_start_stream(session_id)
+    # Default to official Live Music API endpoint
+    default_url = "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1alpha.GenerativeService.BidiGenerateMusic"
+    ws_url = url or LYRIA_WS_URL or default_url
+
+    # Append API key for authentication
+    api_key_q = append_key or GEMINI_API_KEY
+    if not api_key_q:
+        raise RuntimeError("GEMINI_API_KEY is required for Lyria RealTime")
+    
+    if "key=" not in ws_url:
+        sep = "?" if ("?" not in ws_url) else "&"
+        ws_url = f"{ws_url}{sep}key={api_key_q}"
+
     try:
-        async for chunk in gen:
-            yield chunk
-    finally:
-        await stream.close()
+        import websockets  # lazy import
+    except Exception as e:
+        raise RuntimeError("websockets package is not installed") from e
 
-
-async def lyria_start_stream(session_id: str):
-    """Start a Lyria session and return (stream_handle, audio_chunk_generator).
-
-    The generator yields bytes-like audio chunks until `stream_handle.close()` is called.
-    """
     stream = LyriaStream(session_id)
+    stream._audio_q = asyncio.Queue(maxsize=256)
 
-    # Prefer official google genai live music session when GEMINI_API_KEY is set.
-    # Fallback to custom WS if LYRIA_WS_URL provided. Otherwise mock.
-    ws_url = os.getenv("LYRIA_WS_URL")
-    api_key = os.getenv("LYRIA_API_KEY") or os.getenv("GEMINI_API_KEY")
-    lyria_model = os.getenv("LYRIA_MODEL", "models/lyria-realtime-exp")
+    # Connect to WebSocket
+    print(f"[lyria] Connecting to Live Music API...")
+    stream.ws = await websockets.connect(ws_url, max_size=None)
+    print("[lyria] WebSocket connected")
 
-    if GEMINI_API_KEY:
+    # Step 1: Send setup message with model (REQUIRED as first message)
+    setup_msg = {
+        "setup": {
+            "model": "models/lyria-realtime-exp"
+        }
+    }
+    print(f"[lyria] Sending setup message: {json.dumps(setup_msg)}")
+    await stream.ws.send(json.dumps(setup_msg))
+    print("[lyria] Sent setup with model: lyria-realtime-exp")
+    
+    # Wait briefly for setup acknowledgment
+    await asyncio.sleep(0.5)
+
+    # Receiver loop to process incoming messages
+    async def _recv_loop():
         try:
-            # Try to import the official Live Music SDK
-            from google import genai as genai_realtime  # type: ignore
-            stream._audio_q = asyncio.Queue(maxsize=200)
-            stream._genai_client = genai_realtime.Client(api_key=GEMINI_API_KEY, http_options={'api_version': 'v1alpha'})
-            # Manually enter the async context to keep session alive beyond function scope
-            stream._genai_session = await stream._genai_client.aio.live.music.connect(model=lyria_model).__aenter__()
-
-            async def _recv_loop_genai():
-                try:
-                    # Start playback once receiver is ready
-                    await stream._genai_session.play()
-                    while stream.running:
-                        async for message in stream._genai_session.receive():
-                            try:
-                                chunks = getattr(getattr(message, 'server_content', None), 'audio_chunks', []) or []
-                                for ch in chunks:
-                                    data = getattr(ch, 'data', b'')
-                                    if isinstance(data, (bytes, bytearray)):
-                                        try:
-                                            stream._audio_q.put_nowait(bytes(data))
-                                        except asyncio.QueueFull:
-                                            pass
-                            except Exception:
-                                # ignore malformed messages
-                                pass
-                            if not stream.running:
-                                break
-                except Exception:
-                    return
-
-            stream._recv_task = asyncio.create_task(_recv_loop_genai())
-
-            async def _generator_genai():
-                while stream.running:
+            while stream.running:
+                msg = await stream.ws.recv()
+                
+                # Handle binary frames (shouldn't happen with this API, but log them)
+                if isinstance(msg, bytes):
+                    print(f"[lyria] WARNING: Received raw binary frame: {len(msg)} bytes")
                     try:
-                        chunk = await stream._audio_q.get()
-                        yield chunk
-                    except Exception:
-                        break
-
-            return stream, _generator_genai()
-        except Exception:
-            # Fall through to WS or mock if genai live setup fails
-            pass
-
-    if ws_url:
-        # Real connection path
-        stream._audio_q = asyncio.Queue(maxsize=100)
-
-        headers = {}
-        if api_key:
-            headers["Authorization"] = f"Bearer {api_key}"
-
-        try:
-            import websockets  # lazy import
-            stream.ws = await websockets.connect(ws_url, extra_headers=headers or None, max_size=None)
-
-            async def _recv_loop():
+                        stream._audio_q.put_nowait(msg)
+                    except asyncio.QueueFull:
+                        pass
+                    continue
+                
+                # Parse JSON messages
                 try:
-                    while stream.running:
-                        msg = await stream.ws.recv()
-                        if isinstance(msg, bytes):
-                            try:
-                                stream._audio_q.put_nowait(msg)
-                            except asyncio.QueueFull:
-                                # Drop if consumer is too slow
-                                pass
-                        else:
-                            try:
-                                data = json.loads(msg)
-                                # Accept either base64 or raw hex encoded payloads
-                                if isinstance(data, dict) and "audio" in data:
-                                    b64 = data.get("audio")
-                                    if isinstance(b64, str):
-                                        try:
-                                            chunk = base64.b64decode(b64)
-                                            stream._audio_q.put_nowait(chunk)
-                                        except Exception:
-                                            pass
-                            except Exception:
-                                # Ignore non-JSON text frames
-                                pass
-                except Exception:
-                    # Socket closed or error
-                    return
+                    data = json.loads(msg)
+                except Exception as e:
+                    print(f"[lyria] Failed to parse JSON: {e}")
+                    continue
 
-            stream._recv_task = asyncio.create_task(_recv_loop())
+                if not isinstance(data, dict):
+                    continue
 
-            async def _generator_real():
-                # Yield audio chunks until closed
-                while stream.running:
-                    try:
-                        chunk = await stream._audio_q.get()
-                        yield chunk
-                    except Exception:
-                        break
+                # Log ALL received messages for debugging
+                print(f"[lyria] Received message: {json.dumps(data, indent=2)[:500]}...")
 
-            return stream, _generator_real()
-        except Exception:
-            # Fall back to mock if real connection fails
-            pass
+                # Look for server_content.audio_chunks according to Live Music API spec
+                server_content = data.get("serverContent") or data.get("server_content")
+                if server_content:
+                    audio_chunks = server_content.get("audioChunks") or server_content.get("audio_chunks") or []
+                    if audio_chunks and len(audio_chunks) > 0:
+                        print(f"[lyria] Found {len(audio_chunks)} audio chunks in server_content")
+                        for chunk in audio_chunks:
+                            if isinstance(chunk, dict):
+                                # Extract base64-encoded audio data
+                                audio_data = chunk.get("data")
+                                if audio_data:
+                                    try:
+                                        decoded = base64.b64decode(audio_data)
+                                        stream._audio_q.put_nowait(decoded)
+                                        print(f"[lyria] ✓ Decoded and queued audio chunk: {len(decoded)} bytes")
+                                    except Exception as e:
+                                        print(f"[lyria] Failed to decode audio: {e}")
+                                else:
+                                    print(f"[lyria] Chunk missing 'data' field: {chunk.keys()}")
+                    else:
+                        print(f"[lyria] server_content found but no audio_chunks")
+                    continue
 
-    # Mock path
-    async def _generator_mock():
-        await asyncio.sleep(0.2)
-        for _ in range(20):
-            if not stream.running:
+                # Log other message types for debugging
+                msg_keys = list(data.keys())
+                if msg_keys:
+                    print(f"[lyria] Non-audio message keys: {msg_keys}")
+                    
+        except Exception as e:
+            print(f"[lyria] Receiver error: {e}")
+            stream.last_error = str(e)
+            return
+
+    stream._recv_task = asyncio.create_task(_recv_loop())
+
+    async def _generator():
+        assert stream._audio_q is not None
+        while stream.running:
+            try:
+                chunk = await stream._audio_q.get()
+                yield chunk
+            except Exception:
                 break
-            yield b"FAKE_MP3_CHUNK"
-            await asyncio.sleep(0.25)
 
-    return stream, _generator_mock()
+    return stream, _generator()
 
 
 async def lyria_apply_prompt(stream: LyriaStream, prompt_text: str):
-    """Apply a prompt adjustment to an existing Lyria stream (stub).
-
-    In reality, this would send a control message over the Lyria realtime connection
-    to steer/adjust the current generation (e.g., softer, more instrumental).
+    """Send weighted prompts to Lyria RealTime to steer music generation.
+    
+    Uses client_content with weightedPrompts according to Live Music API spec.
     """
-    # If genai live session available, update weighted prompts
-    if stream._genai_session is not None:
-        try:
-            # Import types lazily
-            from google.genai import types as genai_live_types  # type: ignore
-            await stream._genai_session.set_weighted_prompts(
-                prompts=[genai_live_types.WeightedPrompt(text=str(prompt_text), weight=1.0)]
-            )
-            return {"ok": True, "applied": prompt_text, "mode": "genai"}
-        except Exception as e:
-            return {"ok": False, "error": str(e)}
+    if not stream.ws:
+        return {"ok": False, "error": "stream not connected"}
 
-    # If real WS connection available, send a control message; otherwise simulate
-    if stream.ws:
-        try:
-            payload = json.dumps({"type": "prompt", "text": prompt_text, "session": stream.session_id})
-            await stream.ws.send(payload)
-            return {"ok": True, "applied": prompt_text, "mode": "real"}
-        except Exception as e:
-            return {"ok": False, "error": str(e)}
-
-    # Mock: pretend we applied the prompt
-    await asyncio.sleep(0.01)
-    return {"ok": True, "applied": prompt_text, "mode": "mock"}
+    try:
+        # Format according to Live Music API documentation
+        prompt_msg = {
+            "client_content": {
+                "weightedPrompts": [
+                    {
+                        "text": str(prompt_text),
+                        "weight": 1.0
+                    }
+                ]
+            }
+        }
+        
+        await stream.ws.send(json.dumps(prompt_msg))
+        print(f"[lyria] Sent prompt: {prompt_text[:80]}...")
+        return {"ok": True, "applied": prompt_text, "mode": stream.mode}
+    except Exception as e:
+        print(f"[lyria] Failed to apply prompt: {e}")
+        return {"ok": False, "error": str(e)}
 
 
-async def lyria_set_config(stream: LyriaStream, *, bpm: int | None = None, temperature: float | None = None):
-    """Set realtime generation configuration when using the official Live SDK.
-
-    Falls back to a no-op in WS/mock modes.
+async def lyria_set_config(stream: LyriaStream, *, bpm: Optional[int] = None, temperature: Optional[float] = None):
+    """Send music_generation_config to Lyria RealTime.
+    
+    Supports: bpm, temperature, guidance, density, brightness, scale, etc.
     """
-    if stream._genai_session is not None:
-        try:
-            from google.genai import types as genai_live_types  # type: ignore
-            cfg = genai_live_types.LiveMusicGenerationConfig()
-            # Only set provided fields; leave others as defaults
-            if bpm is not None:
-                cfg.bpm = int(bpm)
-            if temperature is not None:
-                cfg.temperature = float(temperature)
-            await stream._genai_session.set_music_generation_config(config=cfg)
-            return {"ok": True, "mode": "genai"}
-        except Exception as e:
-            return {"ok": False, "error": str(e)}
-    # No-op for WS/mock
-    await asyncio.sleep(0)
-    return {"ok": True, "mode": "noop"}
+    if not stream.ws:
+        return {"ok": False, "error": "stream not connected"}
+    
+    try:
+        config = {}
+        if bpm is not None:
+            config["bpm"] = int(bpm)
+        if temperature is not None:
+            config["temperature"] = float(temperature)
+        
+        if not config:
+            return {"ok": True, "mode": "noop"}
+        
+        config_msg = {
+            "music_generation_config": config
+        }
+        
+        await stream.ws.send(json.dumps(config_msg))
+        print(f"[lyria] Sent config: {config}")
+        return {"ok": True, "mode": stream.mode, "config": config}
+    except Exception as e:
+        print(f"[lyria] Failed to set config: {e}")
+        return {"ok": False, "error": str(e)}
 
 
 async def lyria_control(stream: LyriaStream, action: str):
-    """Control playback when using the official Live SDK.
-
-    Supported actions: play, pause, stop, reset_context. No-op for WS/mock modes.
+    """Send playback_control to Lyria RealTime.
+    
+    Supported actions: play, pause, stop, reset_context
+    
+    Note: playback_control is a SCALAR field, not an object!
     """
-    if stream._genai_session is not None:
-        try:
-            action = (action or "").strip().lower()
-            if action == "play":
-                await stream._genai_session.play()
-            elif action == "pause":
-                await stream._genai_session.pause()
-            elif action == "stop":
-                await stream._genai_session.stop()
-            elif action == "reset_context":
-                await stream._genai_session.reset_context()
-            else:
-                return {"ok": False, "error": f"unknown action '{action}'"}
-            return {"ok": True, "action": action, "mode": "genai"}
-        except Exception as e:
-            return {"ok": False, "error": str(e)}
-    # No-op for WS/mock
-    await asyncio.sleep(0)
-    return {"ok": True, "action": action, "mode": "noop"}
+    if not stream.ws:
+        return {"ok": False, "error": "stream not connected"}
+    
+    try:
+        # playback_control expects a scalar string value, not an object
+        control_msg = {
+            "playback_control": str(action).lower()
+        }
+        
+        await stream.ws.send(json.dumps(control_msg))
+        print(f"[lyria] Sent control: {action}")
+        return {"ok": True, "action": action, "mode": stream.mode}
+    except Exception as e:
+        print(f"[lyria] Failed to send control: {e}")
+        return {"ok": False, "error": str(e)}

@@ -4,6 +4,8 @@ import os
 import sys
 import time
 import uuid
+import websockets  # type: ignore
+import wave
 
 import requests
 
@@ -25,13 +27,7 @@ def wait_for_server(timeout=10):
     return False
 
 
-async def run_ws_session(video, initial_prompt: str = "Test session prompt", query_text: str = "What are we looking at?"):
-    try:
-        import websockets  # type: ignore
-    except Exception:
-        print("This test requires the 'websockets' package. Install it with: pip install websockets")
-        return 1
-
+async def run_ws_session(video, initial_prompt: str = "Test session prompt", query_text: str = "What are we looking at?", save_wav: bool = True, play_audio: bool = False):
     vid_id = video.get("id")
     vtype = (video.get("type") or "stream").lower()
     if vtype not in ("stream", "video"):
@@ -44,12 +40,33 @@ async def run_ws_session(video, initial_prompt: str = "Test session prompt", que
     print(f"Connecting to {ws_url} for id={vid_id} type={vtype}")
 
     audio_chunk_count = 0
+    audio_buffer = bytearray()
     query_result = None
     heartbeat_count = 0
 
     async with websockets.connect(ws_url, max_size=None) as ws:
         # Send start message
         start_msg = {"type": "start", "source": vtype, "id": vid_id, "prompt": initial_prompt}
+        # Optional runtime overrides from environment so we don't need server env
+        lyria_url = os.environ.get("LYRIA_WS_URL")
+        lyria_bearer = os.environ.get("LYRIA_BEARER") or os.environ.get("VERTEX_TOKEN") or os.environ.get("GOOGLE_OAUTH_ACCESS_TOKEN")
+        lyria_append_key = os.environ.get("LYRIA_APPEND_KEY") or os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY")
+        lyria_message_format = os.environ.get("LYRIA_MESSAGE_FORMAT")
+        gemini_key = os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY")
+        gemini_model = os.environ.get("GEMINI_MODEL")
+
+        if lyria_url:
+            start_msg["lyria_url"] = lyria_url
+        if lyria_bearer:
+            start_msg["lyria_bearer"] = lyria_bearer
+        if lyria_append_key:
+            start_msg["lyria_append_key"] = lyria_append_key
+        if lyria_message_format:
+            start_msg["lyria_message_format"] = lyria_message_format
+        if gemini_key:
+            start_msg["gemini_api_key"] = gemini_key
+        if gemini_model:
+            start_msg["gemini_model"] = gemini_model
         await ws.send(json.dumps(start_msg))
 
         async def receiver():
@@ -59,6 +76,8 @@ async def run_ws_session(video, initial_prompt: str = "Test session prompt", que
                     msg = await ws.recv()
                     if isinstance(msg, bytes):
                         audio_chunk_count += 1
+                        # Accumulate to buffer for optional save/play
+                        audio_buffer.extend(msg)
                         if audio_chunk_count <= 5:
                             print(f"[audio] chunk #{audio_chunk_count} len={len(msg)}")
                     else:
@@ -69,7 +88,8 @@ async def run_ws_session(video, initial_prompt: str = "Test session prompt", que
                             if status == "session_started":
                                 print(f"[json] session_started: {data}")
                             elif status == "lyria_stream_started":
-                                print(f"[json] lyria_stream_started")
+                                mode = data.get("mode")
+                                print(f"[json] lyria_stream_started (mode={mode})")
                             elif status == "snapshot_processed":
                                 print(f"[json] snapshot_processed: prompt='{data.get('prompt')}'")
                             elif status == "heartbeat":
@@ -124,6 +144,68 @@ async def run_ws_session(video, initial_prompt: str = "Test session prompt", que
         except Exception:
             # Any other receiver error
             pass
+
+    # Optional: save buffered audio to a WAV for quick sanity checks.
+    # Note: The realtime stream may be raw encoded (e.g., PCM or codec frames);
+    # here we assume raw 16-bit PCM, 1 channel, 16kHz for quick inspection if configured that way.
+    # If the stream is encoded (mp3/opus), this file will not be playable without decoding.
+    if save_wav and audio_buffer:
+        try:
+            # Detect a likely format from magic bytes
+            def detect_format(b: bytes) -> str:
+                if b.startswith(b"RIFF") and b[8:12] == b"WAVE":
+                    return "wav"
+                if b.startswith(b"ID3") or (len(b) > 2 and b[0] == 0xFF and (b[1] & 0xE0) == 0xE0):
+                    return "mp3"
+                if b.startswith(b"OggS"):
+                    return "ogg"
+                return "unknown"
+
+            fmt = detect_format(bytes(audio_buffer))
+            audio_dir = os.path.join(os.getcwd(), "audio")
+            os.makedirs(audio_dir, exist_ok=True)
+            basepath = os.path.join(audio_dir, f"ws_audio_{session_id}")
+
+            if fmt == "wav":
+                out_path = basepath + ".wav"
+                with wave.open(out_path, "wb") as wf:
+                    wf.setnchannels(1)
+                    wf.setsampwidth(2)  # 16-bit
+                    wf.setframerate(16000)
+                    wf.writeframes(bytes(audio_buffer))
+                print(f"Saved audio buffer to: {out_path}")
+                if play_audio:
+                    try:
+                        import simpleaudio as sa
+                        sa.WaveObject.from_wave_file(out_path).play()
+                        print("Playing audio (non-blocking)...")
+                    except Exception as e:
+                        print(f"Audio play failed (install simpleaudio): {e}")
+            elif fmt in ("mp3", "ogg"):
+                out_path = basepath + (".mp3" if fmt == "mp3" else ".ogg")
+                with open(out_path, "wb") as f:
+                    f.write(bytes(audio_buffer))
+                print(f"Saved encoded audio to: {out_path}")
+                if play_audio:
+                    print("Playing encoded formats requires decoding; set play_audio=False or provide a WAV.")
+            else:
+                # Assume raw PCM 16-bit mono @16kHz
+                out_path = basepath + ".wav"
+                with wave.open(out_path, "wb") as wf:
+                    wf.setnchannels(1)
+                    wf.setsampwidth(2)
+                    wf.setframerate(16000)
+                    wf.writeframes(bytes(audio_buffer))
+                print(f"Saved audio buffer as raw PCM WAV (assumed) to: {out_path}")
+                if play_audio:
+                    try:
+                        import simpleaudio as sa
+                        sa.WaveObject.from_wave_file(out_path).play()
+                        print("Playing audio (non-blocking)...")
+                    except Exception as e:
+                        print(f"Audio play failed (install simpleaudio): {e}")
+        except Exception as e:
+            print(f"Failed to save audio: {e}")
 
     # Summary
     print("\n--- Summary ---")
