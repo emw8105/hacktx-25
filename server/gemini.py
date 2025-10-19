@@ -65,10 +65,18 @@ async def gemini_analyze_image(
     image_part = {"mime_type": "image/jpeg", "data": image_bytes}
     prompt_text = (
         (f"Context: {label}. " if label else "")
-        + "Describe the visible scene in one paragraph, then propose a single detailed music prompt (genre, mood, tempo, instruments) that best fits this frame."
+        + "Analyze this image and create a detailed music prompt for AI music generation. "
+        "Describe: emotional atmosphere, genre(s), tempo, key instruments, and production style. "
+        "Be creative and specific! Consider celestial/space themes if relevant. "
+        "IMPORTANT NOTE!: If aliens are visible, suggest upbeat/futuristic music. Otherwise, default to ambient/cinematic. "
+        "Available styles include: ambient, orchestral, electronic, world music, jazz, rock, hip-hop, classical, "
+        "experimental, and countless subgenres. "
+        "Suggest specific instruments (synths, strings, drums, ethnic instruments, etc.) and moods "
+        "(dreamy, ominous, upbeat, chill, intense, psychedelic, etc.). "
+        "Output a concise but vivid music prompt suitable for Lyria AI."
     )
     if user_prompt:
-        prompt_text += f" Also incorporate these user wishes: {user_prompt}"
+        prompt_text += f"\n\nUser preferences: {user_prompt}"
 
     def _call():
         return model.generate_content([prompt_text, image_part])
@@ -177,55 +185,137 @@ async def lyria_start_stream(
             while stream.running:
                 msg = await stream.ws.recv()
                 
-                # Handle binary frames (shouldn't happen with this API, but log them)
+                # Handle binary frames
                 if isinstance(msg, bytes):
-                    print(f"[lyria] WARNING: Received raw binary frame: {len(msg)} bytes")
+                    print(f"[lyria] Received binary frame: {len(msg)} bytes")
+                    
+                    # Try to parse as JSON first (Lyria sends JSON in binary frames)
                     try:
-                        stream._audio_q.put_nowait(msg)
-                    except asyncio.QueueFull:
-                        pass
-                    continue
+                        decoded_text = msg.decode('utf-8')
+                        print(f"[lyria] Binary frame decoded to UTF-8 text ({len(decoded_text)} chars)")
+                        
+                        data = json.loads(decoded_text)
+                        print(f"[lyria] Binary frame parsed as JSON, keys: {list(data.keys())}")
+                        
+                        # It's a JSON message in binary format
+                        # Look for audio chunks
+                        server_content = data.get("serverContent") or data.get("server_content")
+                        if server_content:
+                            print(f"[lyria] Found serverContent in binary JSON")
+                            audio_chunks = server_content.get("audioChunks") or server_content.get("audio_chunks") or []
+                            print(f"[lyria] Found {len(audio_chunks)} audio chunks")
+                            
+                            if audio_chunks and len(audio_chunks) > 0:
+                                for idx, chunk in enumerate(audio_chunks):
+                                    if isinstance(chunk, dict):
+                                        # Check MIME type
+                                        mime_type = chunk.get("mimeType") or chunk.get("mime_type")
+                                        print(f"[lyria] Chunk {idx}: MIME type = {mime_type}")
+                                        
+                                        # Extract base64-encoded audio data
+                                        audio_data = chunk.get("data")
+                                        if audio_data:
+                                            print(f"[lyria] Chunk {idx}: Has data field, length = {len(audio_data)} chars")
+                                            try:
+                                                decoded = base64.b64decode(audio_data)
+                                                print(f"[lyria] Chunk {idx}: Base64 decoded to {len(decoded)} bytes")
+                                                
+                                                # DEBUG: Save both versions to test
+                                                # L16 is big-endian, but let's try both swapped and unswapped
+                                                # to see which one sounds correct
+                                                
+                                                # Queue the ORIGINAL (big-endian) version first
+                                                stream._audio_q.put_nowait(decoded)
+                                                print(f"[lyria] ✓✓ QUEUED ORIGINAL (big-endian) AUDIO: {len(decoded)} bytes")
+                                                
+                                                # Also try swapped version (commented out for now)
+                                                # Uncomment this and comment above if original doesn't work
+                                                # if mime_type and "l16" in mime_type.lower():
+                                                #     swapped = bytearray(len(decoded))
+                                                #     for i in range(0, len(decoded) - 1, 2):
+                                                #         swapped[i] = decoded[i + 1]
+                                                #         swapped[i + 1] = decoded[i]
+                                                #     decoded = bytes(swapped)
+                                                #     stream._audio_q.put_nowait(decoded)
+                                                #     print(f"[lyria] ✓✓ QUEUED SWAPPED (little-endian) AUDIO: {len(decoded)} bytes")
+                                            except Exception as e:
+                                                print(f"[lyria] ERROR decoding chunk {idx}: {e}")
+                                                import traceback
+                                                traceback.print_exc()
+                                        else:
+                                            print(f"[lyria] Chunk {idx}: NO data field!")
+                                continue  # Processed as audio JSON, don't continue to text parsing
+                        else:
+                            # JSON but not audio, log it
+                            print(f"[lyria] Binary JSON has no serverContent")
+                        continue
+                        
+                    except UnicodeDecodeError as e:
+                        print(f"[lyria] Binary frame is NOT UTF-8: {e}")
+                        # Not JSON, treat as raw binary audio
+                        print(f"[lyria] Treating as raw binary audio: {len(msg)} bytes")
+                        try:
+                            stream._audio_q.put_nowait(msg)
+                        except asyncio.QueueFull:
+                            print(f"[lyria] WARNING: Audio queue full, dropping frame")
+                        continue
+                    except json.JSONDecodeError as e:
+                        print(f"[lyria] Binary frame UTF-8 but NOT valid JSON: {e}")
+                        print(f"[lyria] First 200 chars: {decoded_text[:200]}")
+                        # Not JSON, treat as raw binary audio
+                        try:
+                            stream._audio_q.put_nowait(msg)
+                        except asyncio.QueueFull:
+                            print(f"[lyria] WARNING: Audio queue full, dropping frame")
+                        continue
                 
-                # Parse JSON messages
+                # Parse JSON text frames
                 try:
                     data = json.loads(msg)
                 except Exception as e:
-                    print(f"[lyria] Failed to parse JSON: {e}")
+                    print(f"[lyria] Failed to parse text frame as JSON: {e}")
                     continue
 
                 if not isinstance(data, dict):
                     continue
 
-                # Log ALL received messages for debugging
-                print(f"[lyria] Received message: {json.dumps(data, indent=2)[:500]}...")
+                # Log received messages for debugging (truncated)
+                msg_preview = json.dumps(data, indent=2)[:300]
+                print(f"[lyria] Received JSON text frame: {msg_preview}...")
 
-                # Look for server_content.audio_chunks according to Live Music API spec
+                # Look for server_content.audio_chunks in text frames too
                 server_content = data.get("serverContent") or data.get("server_content")
                 if server_content:
                     audio_chunks = server_content.get("audioChunks") or server_content.get("audio_chunks") or []
                     if audio_chunks and len(audio_chunks) > 0:
-                        print(f"[lyria] Found {len(audio_chunks)} audio chunks in server_content")
+                        print(f"[lyria] Found {len(audio_chunks)} audio chunks in text frame")
                         for chunk in audio_chunks:
                             if isinstance(chunk, dict):
-                                # Extract base64-encoded audio data
+                                mime_type = chunk.get("mimeType") or chunk.get("mime_type")
                                 audio_data = chunk.get("data")
                                 if audio_data:
                                     try:
                                         decoded = base64.b64decode(audio_data)
+                                        
+                                        # Convert L16 big-endian to little-endian
+                                        if mime_type and "l16" in mime_type.lower():
+                                            # Manual byte swap: swap every pair of bytes
+                                            swapped = bytearray(len(decoded))
+                                            for i in range(0, len(decoded) - 1, 2):
+                                                swapped[i] = decoded[i + 1]
+                                                swapped[i + 1] = decoded[i]
+                                            decoded = bytes(swapped)
+                                        
                                         stream._audio_q.put_nowait(decoded)
-                                        print(f"[lyria] ✓ Decoded and queued audio chunk: {len(decoded)} bytes")
+                                        print(f"[lyria] ✓ Decoded audio from text frame: {len(decoded)} bytes")
                                     except Exception as e:
                                         print(f"[lyria] Failed to decode audio: {e}")
-                                else:
-                                    print(f"[lyria] Chunk missing 'data' field: {chunk.keys()}")
-                    else:
-                        print(f"[lyria] server_content found but no audio_chunks")
                     continue
 
-                # Log other message types for debugging
+                # Log other message types
                 msg_keys = list(data.keys())
                 if msg_keys:
-                    print(f"[lyria] Non-audio message keys: {msg_keys}")
+                    print(f"[lyria] Non-audio message: {msg_keys}")
                     
         except Exception as e:
             print(f"[lyria] Receiver error: {e}")

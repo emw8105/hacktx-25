@@ -118,22 +118,16 @@ async def run_ws_session(video, initial_prompt: str = "Test session prompt", que
         recv_task = asyncio.create_task(receiver())
 
         # Let the stream start and audio flow for a bit
-        await asyncio.sleep(3.0)
+        # Adjust this to control how much audio is collected
+        collection_time = float(os.environ.get("AUDIO_DURATION", "15.0"))  # Default 15 seconds
+        await asyncio.sleep(collection_time)
 
-        # Send a query while the session is running
-        query_msg = {"type": "query", "text": query_text}
-        print(f"Sending query: {query_text}")
-        await ws.send(json.dumps(query_msg))
-
-        # Wait a little to receive the query_result and more audio
-        await asyncio.sleep(5.0)
-
-        # Try a prompt update to see immediate Lyria application
-        new_prompt = initial_prompt + " (softer, more atmospheric)"
-        print(f"Updating prompt: {new_prompt}")
-        await ws.send(json.dumps({"type": "set_prompt", "prompt": new_prompt}))
-
-        await asyncio.sleep(3.0)
+        # Send a query while the session is running (optional, comment out to skip)
+        if query_text:
+            query_msg = {"type": "query", "text": query_text}
+            print(f"Sending query: {query_text}")
+            await ws.send(json.dumps(query_msg))
+            await asyncio.sleep(2.0)  # Wait for response
 
         recv_task.cancel()
         try:
@@ -146,12 +140,62 @@ async def run_ws_session(video, initial_prompt: str = "Test session prompt", que
             pass
 
     # Optional: save buffered audio to a WAV for quick sanity checks.
-    # Note: The realtime stream may be raw encoded (e.g., PCM or codec frames);
-    # here we assume raw 16-bit PCM, 1 channel, 16kHz for quick inspection if configured that way.
-    # If the stream is encoded (mp3/opus), this file will not be playable without decoding.
+    # Lyria RealTime outputs raw PCM audio at 48kHz, 16-bit, STEREO
     if save_wav and audio_buffer:
         try:
-            # Detect a likely format from magic bytes
+            # Setup paths
+            audio_dir = os.path.join(os.getcwd(), "audio")
+            os.makedirs(audio_dir, exist_ok=True)
+            basepath = os.path.join(audio_dir, f"ws_audio_{session_id}")
+            
+            # First, let's inspect the audio data to understand the format
+            print(f"\n[DEBUG] Audio buffer analysis:")
+            print(f"  Total bytes: {len(audio_buffer)}")
+            print(f"  First 32 bytes (hex): {bytes(audio_buffer[:32]).hex()}")
+            print(f"  First 16 bytes (ascii): {bytes(audio_buffer[:16])}")
+            
+            # Try to parse the entire buffer as JSON to see if it's still JSON
+            try:
+                json_str = bytes(audio_buffer).decode('utf-8')
+                json_data = json.loads(json_str)
+                
+                # This shouldn't happen anymore - server should have extracted audio
+                json_path = os.path.join(audio_dir, f"ws_audio_{session_id}_debug.json")
+                with open(json_path, "w") as f:
+                    json.dump(json_data, f, indent=2)
+                print(f"\n[ERROR] Audio buffer is still JSON! Saved to: {json_path}")
+                print(f"[ERROR] Server should extract audio from JSON, not forward raw JSON.")
+                return 1
+                
+            except (UnicodeDecodeError, json.JSONDecodeError):
+                # Not JSON - this is GOOD! It's actual raw audio after server processing
+                # Lyria sends: audio/l16;rate=48000;channels=2
+                # After server conversion: little-endian PCM, 48kHz, stereo, 16-bit
+                out_path = basepath + ".wav"
+                with wave.open(out_path, "wb") as wf:
+                    wf.setnchannels(2)  # Stereo
+                    wf.setsampwidth(2)  # 16-bit
+                    wf.setframerate(48000)  # 48kHz
+                    wf.writeframes(bytes(audio_buffer))
+                
+                total_bytes = len(audio_buffer)
+                duration = total_bytes / (48000 * 2 * 2)  # rate * channels * bytes_per_sample
+                print(f"\n✅ Saved audio as 48kHz stereo WAV: {out_path}")
+                print(f"✅ Duration: {duration:.2f} seconds")
+                print(f"✅ This should be REAL MUSIC now, not static!")
+                
+                if play_audio:
+                    try:
+                        import simpleaudio as sa
+                        sa.WaveObject.from_wave_file(out_path).play()
+                        print("Playing audio (non-blocking)...")
+                    except Exception as e:
+                        print(f"Audio play failed (install simpleaudio): {e}")
+                        
+        except Exception as e:
+            print(f"Failed to save audio: {e}")
+            import traceback
+            traceback.print_exc()
             def detect_format(b: bytes) -> str:
                 if b.startswith(b"RIFF") and b[8:12] == b"WAVE":
                     return "wav"
@@ -159,21 +203,24 @@ async def run_ws_session(video, initial_prompt: str = "Test session prompt", que
                     return "mp3"
                 if b.startswith(b"OggS"):
                     return "ogg"
+                # Check for Opus in Ogg container
+                if b[0:4] == b"OggS" and b"OpusHead" in b[:100]:
+                    return "opus"
                 return "unknown"
 
             fmt = detect_format(bytes(audio_buffer))
+            print(f"  Detected format: {fmt}")
+            
             audio_dir = os.path.join(os.getcwd(), "audio")
             os.makedirs(audio_dir, exist_ok=True)
             basepath = os.path.join(audio_dir, f"ws_audio_{session_id}")
 
             if fmt == "wav":
+                # Already a WAV file, save as-is
                 out_path = basepath + ".wav"
-                with wave.open(out_path, "wb") as wf:
-                    wf.setnchannels(1)
-                    wf.setsampwidth(2)  # 16-bit
-                    wf.setframerate(16000)
-                    wf.writeframes(bytes(audio_buffer))
-                print(f"Saved audio buffer to: {out_path}")
+                with open(out_path, "wb") as f:
+                    f.write(bytes(audio_buffer))
+                print(f"Saved pre-encoded WAV to: {out_path}")
                 if play_audio:
                     try:
                         import simpleaudio as sa
@@ -181,29 +228,50 @@ async def run_ws_session(video, initial_prompt: str = "Test session prompt", que
                         print("Playing audio (non-blocking)...")
                     except Exception as e:
                         print(f"Audio play failed (install simpleaudio): {e}")
-            elif fmt in ("mp3", "ogg"):
-                out_path = basepath + (".mp3" if fmt == "mp3" else ".ogg")
+            elif fmt in ("mp3", "ogg", "opus"):
+                # Save encoded audio as-is
+                ext = ".opus" if fmt == "opus" else f".{fmt}"
+                out_path = basepath + ext
                 with open(out_path, "wb") as f:
                     f.write(bytes(audio_buffer))
                 print(f"Saved encoded audio to: {out_path}")
-                if play_audio:
-                    print("Playing encoded formats requires decoding; set play_audio=False or provide a WAV.")
+                print(f"NOTE: This is encoded audio. Use a media player like VLC to play it.")
+                print(f"      Or decode it with ffmpeg: ffmpeg -i {out_path} {basepath}_decoded.wav")
             else:
-                # Assume raw PCM 16-bit mono @16kHz
-                out_path = basepath + ".wav"
-                with wave.open(out_path, "wb") as wf:
-                    wf.setnchannels(1)
-                    wf.setsampwidth(2)
-                    wf.setframerate(16000)
-                    wf.writeframes(bytes(audio_buffer))
-                print(f"Saved audio buffer as raw PCM WAV (assumed) to: {out_path}")
-                if play_audio:
+                # Unknown format - save both raw and attempt PCM interpretation
+                # First save the raw data
+                raw_path = basepath + ".raw"
+                with open(raw_path, "wb") as f:
+                    f.write(bytes(audio_buffer))
+                print(f"Saved raw audio data to: {raw_path}")
+                
+                # Try multiple PCM interpretations
+                print(f"\nTrying multiple PCM format interpretations:")
+                
+                configs = [
+                    {"rate": 48000, "channels": 1, "name": "48kHz_mono"},
+                    {"rate": 48000, "channels": 2, "name": "48kHz_stereo"},
+                    {"rate": 24000, "channels": 1, "name": "24kHz_mono"},
+                    {"rate": 16000, "channels": 1, "name": "16kHz_mono"},
+                ]
+                
+                for config in configs:
                     try:
-                        import simpleaudio as sa
-                        sa.WaveObject.from_wave_file(out_path).play()
-                        print("Playing audio (non-blocking)...")
+                        out_path = basepath + f"_{config['name']}.wav"
+                        with wave.open(out_path, "wb") as wf:
+                            wf.setnchannels(config["channels"])
+                            wf.setsampwidth(2)  # 16-bit
+                            wf.setframerate(config["rate"])
+                            wf.writeframes(bytes(audio_buffer))
+                        total_bytes = len(audio_buffer)
+                        bytes_per_sec = config["rate"] * 2 * config["channels"]
+                        duration = total_bytes / bytes_per_sec
+                        print(f"  ✓ Created {config['name']}: {out_path} (duration: {duration:.2f}s)")
                     except Exception as e:
-                        print(f"Audio play failed (install simpleaudio): {e}")
+                        print(f"  ✗ Failed {config['name']}: {e}")
+                
+                print(f"\nTry playing each WAV file to find which sounds correct!")
+                
         except Exception as e:
             print(f"Failed to save audio: {e}")
 
