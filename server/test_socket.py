@@ -1,3 +1,37 @@
+"""
+Continuous Music Streaming Test Client
+
+Tests the full pipeline:
+1. Frame capture from video stream
+2. Gemini image analysis → music prompt
+3. Lyria RealTime music generation
+4. Continuous streaming with smooth transitions
+
+Usage:
+    # Test 45-second continuous streaming (default - shows ~3 transitions)
+    python test_socket.py
+    
+    # Shorter test (15 seconds - shows ~1 transition)
+    AUDIO_DURATION=15 python test_socket.py
+    
+    # Longer test (90 seconds - shows ~6 transitions)
+    AUDIO_DURATION=90 python test_socket.py
+    
+    # Custom video
+    VIDEO_ID=your_video_id python test_socket.py
+
+Expected Behavior:
+    - Initial music starts based on first frame analysis
+    - Every ~15 seconds: new frame → Gemini analysis → new prompt → smooth transition
+    - Audio quality should be consistent (48kHz stereo)
+    - No gaps or interruptions between transitions
+    
+Output:
+    - Timestamped WAV file: music_YYYYMMDD_HHMMSS_sessionid.wav
+    - Console shows new prompts as they're applied
+    - Summary shows total chunks and duration
+"""
+
 import asyncio
 import json
 import os
@@ -91,7 +125,13 @@ async def run_ws_session(video, initial_prompt: str = "Test session prompt", que
                                 mode = data.get("mode")
                                 print(f"[json] lyria_stream_started (mode={mode})")
                             elif status == "snapshot_processed":
-                                print(f"[json] snapshot_processed: prompt='{data.get('prompt')}'")
+                                # Highlight prompt transitions
+                                prompt = data.get('prompt', '')
+                                print(f"\n{'='*60}")
+                                print(f"🎼 NEW MUSIC PROMPT APPLIED!")
+                                print(f"{'='*60}")
+                                print(f"{prompt[:200]}...")
+                                print(f"{'='*60}\n")
                             elif status == "heartbeat":
                                 heartbeat_count += 1
                                 if heartbeat_count <= 2:
@@ -117,17 +157,50 @@ async def run_ws_session(video, initial_prompt: str = "Test session prompt", que
 
         recv_task = asyncio.create_task(receiver())
 
-        # Let the stream start and audio flow for a bit
-        # Adjust this to control how much audio is collected
-        collection_time = float(os.environ.get("AUDIO_DURATION", "15.0"))  # Default 15 seconds
-        await asyncio.sleep(collection_time)
+        # Wait for first audio chunk to arrive (accounts for Gemini analysis time)
+        print("[waiting] Waiting for first audio chunk...")
+        while audio_chunk_count == 0:
+            await asyncio.sleep(0.1)
+        print(f"[waiting] First audio received! Now collecting...\n")
 
-        # Send a query while the session is running (optional, comment out to skip)
+        # NOW start the collection timer (AFTER first audio arrives)
+        # This ensures we get the full duration of actual audio, not including setup time
+        collection_time = float(os.environ.get("AUDIO_DURATION", "45.0"))  # Default 45 seconds to see transitions
+        
+        print(f"🎵 CONTINUOUS MODE TEST")
+        print(f"=" * 60)
+        print(f"Duration: {collection_time}s")
+        print(f"Expected behavior:")
+        print(f"  - Initial music starts (based on first frame)")
+        print(f"  - ~15s: Backend captures new frame → Gemini analyzes → new prompt")
+        print(f"  - Music should transition smoothly to match new prompt")
+        print(f"  - ~30s: Another frame capture → music transitions again")
+        print(f"  - ~45s: Test completes")
+        print(f"\nWatch for 'snapshot_processed' messages showing new prompts!")
+        print(f"=" * 60)
+        print()
+        
+        # Track time to show when transitions should happen
+        import time
+        start_time = time.time()
+        
+        # Wait and show progress
+        check_interval = 5.0  # Show progress every 5 seconds
+        elapsed = 0
+        while elapsed < collection_time:
+            await asyncio.sleep(check_interval)
+            elapsed = time.time() - start_time
+            chunks_so_far = audio_chunk_count
+            print(f"[progress] {elapsed:.0f}s elapsed | {chunks_so_far} audio chunks | Waiting for transitions...")
+
+        print(f"\n[test] Collection complete! Received {audio_chunk_count} total chunks")
+        
+        # Send a query at the end (optional, comment out to skip)
         if query_text:
             query_msg = {"type": "query", "text": query_text}
-            print(f"Sending query: {query_text}")
+            print(f"\n[test] Sending final query: {query_text}")
             await ws.send(json.dumps(query_msg))
-            await asyncio.sleep(2.0)  # Wait for response
+            await asyncio.sleep(3.0)  # Wait for response and resulting audio
 
         recv_task.cancel()
         try:
@@ -143,10 +216,12 @@ async def run_ws_session(video, initial_prompt: str = "Test session prompt", que
     # Lyria RealTime outputs raw PCM audio at 48kHz, 16-bit, STEREO
     if save_wav and audio_buffer:
         try:
-            # Setup paths
+            # Setup paths with timestamp for better sorting
+            from datetime import datetime
             audio_dir = os.path.join(os.getcwd(), "audio")
             os.makedirs(audio_dir, exist_ok=True)
-            basepath = os.path.join(audio_dir, f"ws_audio_{session_id}")
+            timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+            basepath = os.path.join(audio_dir, f"music_{timestamp}_{session_id}")
             
             # First, let's inspect the audio data to understand the format
             print(f"\n[DEBUG] Audio buffer analysis:")
@@ -276,12 +351,32 @@ async def run_ws_session(video, initial_prompt: str = "Test session prompt", que
             print(f"Failed to save audio: {e}")
 
     # Summary
-    print("\n--- Summary ---")
+    print("\n" + "=" * 60)
+    print("📊 TEST SUMMARY")
+    print("=" * 60)
     print(f"Audio chunks received: {audio_chunk_count}")
+    
+    if audio_buffer:
+        total_duration = len(audio_buffer) / (48000 * 2 * 2)  # 48kHz stereo 16-bit
+        print(f"Total audio duration: {total_duration:.1f} seconds")
+        print(f"Total data received: {len(audio_buffer) / 1024:.1f} KB")
+    
+    print(f"\n🎼 Transition Test Results:")
+    print(f"  - Expected ~3 frame captures during {collection_time}s test")
+    print(f"  - Check logs above for 'snapshot_processed' messages")
+    print(f"  - Each should show a different music prompt")
+    print(f"  - Music should have transitioned smoothly between styles")
+    
     if query_result:
-        print("Query result prompt:", query_result.get("prompt"))
-    else:
-        print("No query_result received")
+        print(f"\n💬 Query Response:")
+        print(f"  Text: {query_result.get('text')}")
+        print(f"  Prompt: {query_result.get('prompt', '')[:100]}...")
+    
+    print(f"\n✅ Test complete! Check the audio file to verify:")
+    print(f"  1. Music quality is good (not static)")
+    print(f"  2. You can hear smooth transitions between styles")
+    print(f"  3. Duration is close to {collection_time}s")
+    print("=" * 60)
 
     # Return non-zero if no audio or no query result
     return 0 if (audio_chunk_count > 0 and query_result is not None) else 2
