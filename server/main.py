@@ -15,7 +15,14 @@ from utils import (
     ffmpeg_capture_frame as capture_frame_from_video,
     ffmpeg_copy_clip,
 )
-from gemini import gemini_analyze_image
+from gemini import (
+    gemini_analyze_image,
+    lyria_start_stream,
+    lyria_apply_prompt,
+    LyriaStream,
+    lyria_set_config,
+    lyria_control,
+)
 import uuid
 import re
 
@@ -173,12 +180,21 @@ async def upload_file(name: str = Form(...), file: UploadFile = File(...)):
     orig_name = file.filename or "uploaded.bin"
     _, ext = os.path.splitext(orig_name)
     ext = (ext or "").lower()
-    # slug the provided name and append our standard timestamp
-    # notably, the video will NOT be added to the VIDEOS catalog, to share with others, clients can upload to youtube separately
+    # slug the provided name; we no longer add timestamps to uploaded filenames
+    # ensure uniqueness by appending -1, -2, ... if needed
+    # notably, the video will NOT be added to the VIDEOS catalog; to share with others, clients can upload to youtube separately
     slug = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-") or "upload"
-    ts = datetime.utcnow().strftime('%Y%m%d%H%M%S%f')
-    saved_name = f"{slug}_{ts}{ext}"
-    out_path = os.path.join(UPLOAD_DIR, saved_name)
+    candidate = f"{slug}{ext}"
+    out_path = os.path.join(UPLOAD_DIR, candidate)
+    if os.path.exists(out_path):
+        i = 1
+        while True:
+            candidate = f"{slug}-{i}{ext}"
+            out_path = os.path.join(UPLOAD_DIR, candidate)
+            if not os.path.exists(out_path):
+                break
+            i += 1
+    saved_name = candidate
     content = await file.read()
     await async_save_file(out_path, content)
     return {"id": saved_name, "filename": orig_name, "name": name, "bytes": len(content)}
@@ -212,13 +228,21 @@ async def add_custom_video(payload: AddVideoRequest):
 
 @app.websocket("/ws/session/{session_id}")
 async def session_driver(websocket: WebSocket, session_id: str):
-    """Main session driver that:
-      1. accepts a client websocket
-      2. expects an initial message with {type: 'start', source: 'stream'|'video'|'upload', id: '<id>', prompt: '<text>'}
-      3. drives periodic captures, saves snapshots, calls gemini stub, calls lyria stub and forwards status/audio
+    """Session driver that:
+      - accepts a client websocket
+      - expects first message: {type:'start', source:'stream'|'video'|'upload', id:'<id>', prompt:'<text>'}
+      - runs periodic capture + gemini prompt
+      - supports interactive client messages while running:
+          * {type:'ping'} -> {type:'pong'}
+          * {type:'set_prompt', prompt:'...'}
+          * {type:'query', text:'...', capture?:bool} -> performs gemini over last/current snapshot
     """
     await websocket.accept()
+    recv_task: Optional[asyncio.Task] = None
+    audio_forward_task: Optional[asyncio.Task] = None
+    lyria_stream: Optional[LyriaStream] = None
     try:
+        # 1) Initial start message
         msg = await websocket.receive_json()
         if not isinstance(msg, dict) or msg.get("type") != "start":
             await websocket.send_json({"error": "expected start message"})
@@ -228,8 +252,15 @@ async def session_driver(websocket: WebSocket, session_id: str):
         source = msg.get("source")
         source_id = msg.get("id")
         user_prompt = msg.get("prompt", "")
+        # Optional runtime overrides for Lyria/Gemini
+        lyria_url = msg.get("lyria_url")
+        lyria_bearer = msg.get("lyria_bearer")
+        lyria_append_key = msg.get("lyria_append_key")
+        lyria_message_format = msg.get("lyria_message_format")
+        gemini_key = msg.get("gemini_api_key") or msg.get("google_api_key")
+        gemini_model = msg.get("gemini_model")
 
-        # resolve a canonical path_or_url to feed into the capture helper
+        # Resolve path_or_url for the chosen source
         path_or_url = None
         if source in ("stream", "video"):
             entry = next((s for s in VIDEOS if s["id"] == source_id), None)
@@ -239,7 +270,6 @@ async def session_driver(websocket: WebSocket, session_id: str):
                 return
             path_or_url = entry["source"]
         elif source == "upload":
-            # same as video for now
             path = os.path.join(UPLOAD_DIR, source_id)
             if not os.path.exists(path):
                 await websocket.send_json({"error": "upload not found"})
@@ -253,6 +283,7 @@ async def session_driver(websocket: WebSocket, session_id: str):
 
         await websocket.send_json({"status": "session_started", "session_id": session_id})
 
+<<<<<<< HEAD
         # Initialize DJ parameters
         dj_parameters = {
             "tempo": 120,
@@ -280,40 +311,239 @@ async def session_driver(websocket: WebSocket, session_id: str):
                 print(f"Error receiving message: {e}")
                 # Continue with normal flow
             # 1) capture frame (offload blocking work)
+=======
+        # Hold onto the last snapshot for ad-hoc queries
+        last_snapshot: Optional[bytes] = None
+
+        # Track offset seconds for VOD/upload progression, starts at 3 seconds
+        current_offset: int = 3
+
+        # Start Lyria audio stream immediately and forward chunks to client as binary frames
+        try:
+            lyria_stream, audio_gen = await lyria_start_stream(
+                session_id,
+                url=lyria_url,
+                bearer=lyria_bearer,
+                append_key=lyria_append_key,
+                message_format=lyria_message_format,
+            )
+
+            async def _forward_audio():
+                try:
+                    async for chunk in audio_gen:
+                        # Send raw audio bytes to client; client can decode/play
+                        await websocket.send_bytes(chunk)
+                except WebSocketDisconnect:
+                    return
+                except Exception as e:
+                    try:
+                        await websocket.send_json({"error": f"audio_forward_failed: {e}"})
+                    except Exception:
+                        pass
+
+            audio_forward_task = asyncio.create_task(_forward_audio())
+            await websocket.send_json({"status": "lyria_stream_started", "mode": getattr(lyria_stream, "mode", "unknown")})
+            
+            # Apply initial prompt immediately if provided
             try:
-                data = await resolve_and_capture(path_or_url, source)
+                if user_prompt:
+                    await lyria_apply_prompt(lyria_stream, user_prompt)
+                    await websocket.send_json({"type": "lyria_prompt_applied", "initial": True})
+                else:
+                    # Send default prompt if none provided
+                    await lyria_apply_prompt(lyria_stream, "Ambient, atmospheric music. Slow tempo, gentle melodies.")
+                
+                # Set music generation config (optional but recommended)
+                await lyria_set_config(lyria_stream, bpm=80, temperature=0.7)
+                    
+                # CRITICAL: Must call play() to start the music generation!
+                await lyria_control(lyria_stream, "play")
+                await websocket.send_json({"type": "lyria_playback_started"})
             except Exception as e:
-                await websocket.send_json({"error": f"capture failed: {e}"})
+                await websocket.send_json({"type": "lyria_error", "error": str(e)})
+        except Exception as e:
+            await websocket.send_json({"error": f"lyria_start_failed: {e}"})
+
+        # Receiver task for user queries and prompt adjustments
+        async def recv_loop():
+            nonlocal user_prompt, last_snapshot, lyria_stream, current_offset
+            try:
+                while True:
+                    m = await websocket.receive_json()
+                    if not isinstance(m, dict):
+                        await websocket.send_json({"error": "invalid_message"})
+                        continue
+                    mtype = m.get("type")
+                    if mtype == "ping":
+                        await websocket.send_json({"type": "pong"})
+                    elif mtype == "control":
+                        # Control Lyria playback: play|pause|stop|reset_context
+                        action = str(m.get("action", "")).strip().lower()
+                        if lyria_stream and action:
+                            res = await lyria_control(lyria_stream, action)
+                            await websocket.send_json({"type": "lyria_control", "action": action, **res})
+                        else:
+                            await websocket.send_json({"type": "lyria_control", "ok": False, "error": "missing action or stream"})
+                    elif mtype == "set_config":
+                        # Update realtime generation config (bpm, temperature)
+                        bpm = m.get("bpm")
+                        temperature = m.get("temperature")
+                        if lyria_stream:
+                            res = await lyria_set_config(lyria_stream, bpm=bpm, temperature=temperature)
+                            await websocket.send_json({"type": "lyria_config", **res})
+                        else:
+                            await websocket.send_json({"type": "lyria_config", "ok": False, "error": "stream not ready"})
+                    elif mtype == "set_prompt":
+                        user_prompt = str(m.get("prompt", ""))
+                        await websocket.send_json({"type": "prompt_set", "prompt": user_prompt})
+                        # Apply immediately to Lyria if available
+                        try:
+                            if lyria_stream and user_prompt:
+                                await lyria_apply_prompt(lyria_stream, user_prompt)
+                                await websocket.send_json({"type": "lyria_prompt_applied"})
+                        except Exception as e:
+                            await websocket.send_json({"type": "lyria_error", "error": str(e)})
+                    elif mtype == "query":
+                        query_text = str(m.get("text", "")).strip()
+                        force_capture = bool(m.get("capture", False))
+                        img: Optional[bytes] = None
+                        if force_capture or (last_snapshot is None):
+                            try:
+                                # For uploads/videos, nudge offset forward to get a fresh frame
+                                offs = None
+                                if source in ("upload", "video"):
+                                    current_offset += 1
+                                    offs = current_offset
+                                img = await resolve_and_capture(path_or_url, source, offset_seconds=offs)
+                                last_snapshot = img
+                            except Exception as e:
+                                await websocket.send_json({"type": "query_error", "error": f"capture failed: {e}"})
+                                continue
+                        else:
+                            img = last_snapshot
+
+                        try:
+                            # Label with human-friendly name for context
+                            ctx_label = None
+                            if source in ("stream", "video"):
+                                ctx_label = entry.get("name") if 'entry' in locals() and entry else None
+                            elif source == "upload":
+                                ctx_label = os.path.basename(path_or_url)
+                            prompt_out = await gemini_analyze_image(
+                                img, query_text, ctx_label,
+                                api_key_override=gemini_key, model_override=gemini_model
+                            )
+                        except Exception as e:
+                            await websocket.send_json({"type": "query_error", "error": f"gemini failed: {e}"})
+                            continue
+                        await websocket.send_json({
+                            "type": "query_result",
+                            "text": query_text,
+                            "prompt": prompt_out,
+                        })
+                        
+                        # periodically update Lyria with the new video feed analysis from Gemini
+                        try:
+                            if lyria_stream and prompt_out:
+                                await lyria_apply_prompt(lyria_stream, prompt_out)
+                                await websocket.send_json({"type": "lyria_prompt_applied"})
+                        except Exception as e:
+                            await websocket.send_json({"type": "lyria_error", "error": str(e)})
+                    else:
+                        await websocket.send_json({"error": "unknown_message_type", "got": mtype})
+            except WebSocketDisconnect:
+                return
+
+        recv_task = asyncio.create_task(recv_loop())
+
+        # Periodic capture + processing loop
+        interval = 15.0
+        while True:
+>>>>>>> origin/main
+            try:
+                offs = None
+                if source in ("upload", "video"):
+                    # progress by 5s between ticks to advance along VODs
+                    current_offset += 5
+                    offs = current_offset
+                data = await resolve_and_capture(path_or_url, source, offset_seconds=offs)
+            except Exception as e:
+                # If the client disconnected, attempting to send may fail; guard it
+                try:
+                    await websocket.send_json({"error": f"capture failed: {e}"})
+                except Exception:
+                    break
                 await asyncio.sleep(interval)
                 continue
 
-            # if we got bytes (data) from resolve_and_capture, proceed
-
-            # 2) save snapshot asynchronously
+            # Save snapshot asynchronously
             try:
                 asyncio.create_task(save_bytes_snapshot(session_id, data))
             except Exception:
                 pass
 
+<<<<<<< HEAD
             # 3) send snapshot (in-memory) to Gemini stub to synthesize a Lyria prompt
             # Include DJ parameters in the prompt generation
             dj_context = f"DJ Parameters: Tempo={dj_parameters['tempo']}BPM, Energy={dj_parameters['energy']}%, Mood={dj_parameters['mood']}%, Intensity={dj_parameters['intensity']}%, Genre={dj_parameters['genre']}, Volume={dj_parameters['volume']}%"
             enhanced_prompt = f"{user_prompt}\n\n{dj_context}" if user_prompt else dj_context
             prompt = await gemini_analyze_image(data, enhanced_prompt)
+=======
+            # retain for interactive queries
+            last_snapshot = data
+>>>>>>> origin/main
 
-            # 4) ask Lyria stub to generate an audio chunk (simulated)
-            # audio_bytes = await lyria_generate_audio_stub(prompt)
+            # Run Gemini with the periodic prompt
+            # Build contextual label for Gemini prompt
+            ctx_label = None
+            try:
+                if source in ("stream", "video"):
+                    ctx_label = entry.get("name") if 'entry' in locals() and entry else None
+                elif source == "upload":
+                    ctx_label = os.path.basename(path_or_url)
+            except Exception:
+                ctx_label = None
+            prompt = await gemini_analyze_image(
+                data, user_prompt, ctx_label,
+                api_key_override=gemini_key, model_override=gemini_model
+            )
+            # Apply periodic prompt to Lyria too
+            try:
+                if lyria_stream and prompt:
+                    await lyria_apply_prompt(lyria_stream, prompt)
+            except Exception as e:
+                try:
+                    await websocket.send_json({"type": "lyria_error", "error": str(e)})
+                except Exception:
+                    break
 
-            # 5) send status update to client; in a real app we'd stream audio frames
-            await websocket.send_json({"status": "snapshot_processed", "prompt": prompt})
-
-            # optional: send a tiny ping to keep WS alive
-            await websocket.send_json({"status": "heartbeat"})
-
+            # Guard outgoing messages; if socket is closed, break the loop
+            try:
+                await websocket.send_json({"status": "snapshot_processed", "prompt": prompt})
+                await websocket.send_json({"status": "heartbeat"})
+            except Exception:
+                break
             await asyncio.sleep(interval)
 
     except WebSocketDisconnect:
         print(f"session ws disconnected {session_id}")
+    finally:
+        if recv_task is not None:
+            try:
+                recv_task.cancel()
+            except Exception:
+                pass
+        # Stop lyria forwarder and close stream
+        try:
+            if audio_forward_task:
+                audio_forward_task.cancel()
+        except Exception:
+            pass
+        try:
+            if lyria_stream:
+                await lyria_stream.close()
+        except Exception:
+            pass
         
 
 

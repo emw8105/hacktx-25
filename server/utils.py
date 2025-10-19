@@ -76,7 +76,10 @@ async def save_bytes_snapshot(stream_id: str, content: bytes, snapshots_dir: str
     try:
         os.makedirs(snapshots_dir, exist_ok=True)
         ts = datetime.utcnow().strftime('%Y%m%d%H%M%S%f')
-        filename = f"{stream_id}_{ts}.jpg"
+        # strip extension from stream_id if present (e.g., uploaded.mp4 -> uploaded)
+        base, _ = os.path.splitext(stream_id)
+        base = base or stream_id
+        filename = f"{base}_{ts}.jpg"
         path = os.path.join(snapshots_dir, filename)
         await async_save_file(path, content)
         return path
