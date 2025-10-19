@@ -1,19 +1,18 @@
-from fastapi import FastAPI, UploadFile, File, WebSocket, WebSocketDisconnect, BackgroundTasks, HTTPException
-from fastapi.responses import JSONResponse, FileResponse, Response
+from fastapi import FastAPI, WebSocket, WebSocketDisconnect, HTTPException
+from fastapi.responses import Response
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 from typing import List, Optional
-import uuid
 import os
-import tempfile
-from pathlib import Path
-import shutil
 import uvicorn
 import asyncio
-from datetime import datetime
-import yt_dlp as ytdlp
-import imageio_ffmpeg
-from utils import _run_cmd, process_upload, save_bytes_snapshot, fetch_url_bytes as _fetch_url_bytes, write_bytes_sync
+from utils import (
+    save_bytes_snapshot,
+    ytdlp_extract_info,
+    select_stream_url,
+    ffmpeg_capture_frame as capture_frame_from_video,
+    ffmpeg_copy_clip,
+)
 from gemini import gemini_analyze_image
 
 # Simple in-memory catalog for demo; replace with DB in production
@@ -48,14 +47,6 @@ class StreamInfo(BaseModel):
     source: str
     type: Optional[str] = None
 
-    
-def resolve_ffmpeg_path() -> str:
-    """Return the ffmpeg executable from imageio-ffmpeg (pip-provided)."""
-    exepath = imageio_ffmpeg.get_ffmpeg_exe()
-    if not exepath or not os.path.exists(exepath):
-        raise HTTPException(status_code=500, detail="ffmpeg not available from imageio-ffmpeg; run 'pip install imageio-ffmpeg'.")
-    return exepath
-
 
 def resolve_and_capture_sync(source_input: str, source_type: str, offset_seconds: Optional[int] = None):
     """Synchronous helper that resolves a source (YouTube URL or local path) and returns JPG bytes.
@@ -66,6 +57,7 @@ def resolve_and_capture_sync(source_input: str, source_type: str, offset_seconds
     """
     # 1) local uploaded video
     if source_type in ("upload", "video") and os.path.exists(source_input):
+        print("Checking local video file:", source_input)
         seconds = offset_seconds if (offset_seconds is not None) else 5
         jpg_path = capture_frame_from_video(source_input, seconds=seconds, input_seek=True)
         try:
@@ -79,68 +71,15 @@ def resolve_and_capture_sync(source_input: str, source_type: str, offset_seconds
         return data
 
     # 2) otherwise assume a YouTube URL or other remote stream; use yt-dlp to inspect
-    info = None
-    try:
-        with ytdlp.YoutubeDL({"quiet": True, "no_warnings": True, "format": "best"}) as ydl:
-            info = ydl.extract_info(source_input, download=False)
-    except Exception as e:
-        # if we can't extract info, try to treat input as a direct URL for ffmpeg
-        info = None
+    print("Checking source with yt-dlp:", source_input)
+    info = ytdlp_extract_info(source_input)
 
     is_live = False
     direct_url = None
     chosen_fmt = None
     http_headers = None
-    thumbnail = None
     if info:
-        is_live = bool(info.get("is_live", False))
-        thumbnail = info.get("thumbnail")
-        http_headers = info.get("http_headers") or None
-        fmts = info.get("formats", []) or []
-        if not is_live:
-            # Prefer progressive formats for reliable input-seek: has both audio and video, http(s) protocol
-            progressive = [
-                f for f in fmts
-                if f.get("url")
-                and f.get("vcodec") and f.get("vcodec") != "none"
-                and f.get("acodec") and f.get("acodec") != "none"
-                and (f.get("protocol") in ("https", "http") or str(f.get("url")).startswith(("https://", "http://")))
-                and (f.get("ext") in ("mp4", "webm"))
-            ]
-            # sort by height/bitrate descending
-            progressive.sort(key=lambda f: (f.get("height") or 0, f.get("tbr") or 0), reverse=True)
-            if progressive:
-                chosen_fmt = progressive[0]
-                direct_url = chosen_fmt.get("url")
-            else:
-                # fallback: pick any video-carrying format
-                for fmt in reversed(fmts):
-                    if fmt.get("url") and fmt.get("vcodec") and fmt.get("vcodec") != "none":
-                        chosen_fmt = fmt
-                        direct_url = fmt.get("url")
-                        break
-        else:
-            # Live: prefer HLS (m3u8)
-            hls = [
-                f for f in fmts
-                if f.get("url") and ("m3u8" in (f.get("protocol") or "") or str(f.get("url")).lower().endswith(".m3u8"))
-            ]
-            # pick mid range by height to avoid super high bitrate
-            hls.sort(key=lambda f: (f.get("height") or 0, f.get("tbr") or 0))
-            if hls:
-                mid = len(hls) // 2
-                chosen_fmt = hls[mid]
-                direct_url = chosen_fmt.get("url")
-            else:
-                # fallback to any available url
-                for fmt in reversed(fmts):
-                    if fmt.get("url"):
-                        chosen_fmt = fmt
-                        direct_url = fmt.get("url")
-                        break
-        # Some formats carry their own headers
-        if chosen_fmt and not http_headers:
-            http_headers = chosen_fmt.get("http_headers")
+        is_live, direct_url, chosen_fmt, http_headers = select_stream_url(info)
 
     # If we have a direct URL (progressive or HLS/DASH), try capturing with ffmpeg
     if direct_url:
@@ -168,39 +107,9 @@ def resolve_and_capture_sync(source_input: str, source_type: str, offset_seconds
             return data
         except Exception:
             # Fallback: download a short 7s clip locally with ffmpeg and then capture at 5s
-            try:
-                fd, clip_path = tempfile.mkstemp(suffix=".ts")
-                os.close(fd)
-                # Build header args similar to capture function
-                header_args = ""
-                if http_headers:
-                    try:
-                        header_lines = [f"{k}: {v}" for k, v in http_headers.items()]
-                        header_blob = "\\r\\n".join(header_lines)
-                        header_args = f' -headers "{header_blob}"'
-                    except Exception:
-                        header_args = ""
-                # Build copy command with protocol whitelist for HLS/DASH
-                ffmpeg_bin = resolve_ffmpeg_path()
-                copy_args = [ffmpeg_bin, "-hide_banner", "-loglevel", "error", "-nostdin"]
-                if http_headers:
-                    try:
-                        header_lines = [f"{k}: {v}" for k, v in (http_headers or {}).items()]
-                        header_blob = "\r\n".join(header_lines)
-                        copy_args += ["-headers", header_blob]
-                    except Exception:
-                        pass
-                copy_args += [
-                    "-protocol_whitelist", "file,http,https,tcp,tls,crypto",
-                    "-i", direct_url,
-                    "-t", "7",
-                    "-c", "copy",
-                    clip_path,
-                    "-y",
-                ]
-                res = _run_cmd(copy_args, timeout=30)
-                if res.returncode == 0 and os.path.exists(clip_path):
-                    # capture at 5s from local clip
+            clip_path = ffmpeg_copy_clip(direct_url, http_headers, duration=7)
+            if clip_path and os.path.exists(clip_path):
+                try:
                     jpg_path = capture_frame_from_video(clip_path, seconds=5, input_seek=True)
                     try:
                         with open(jpg_path, "rb") as f:
@@ -210,19 +119,12 @@ def resolve_and_capture_sync(source_input: str, source_type: str, offset_seconds
                             os.remove(jpg_path)
                         except Exception:
                             pass
-                        try:
-                            os.remove(clip_path)
-                        except Exception:
-                            pass
                     return data
-                else:
+                finally:
                     try:
                         os.remove(clip_path)
                     except Exception:
                         pass
-            except Exception:
-                # fall through to last-ditch attempt below
-                pass
 
     # As a last-ditch attempt, try treating the input itself as a direct URL for ffmpeg
     try:
@@ -245,50 +147,10 @@ async def resolve_and_capture(source_input: str, source_type: str, offset_second
     return await loop.run_in_executor(None, resolve_and_capture_sync, source_input, source_type, offset_seconds)
 
 
-def capture_frame_from_video(path: str, seconds: Optional[int] = 3, input_seek: bool = True, headers: Optional[dict] = None) -> str:
-    """Capture a single JPG frame from a video file at given second offset using ffmpeg.
-    Returns the path to the generated JPEG file. Raises HTTPException if ffmpeg fails or not present.
-    """
-    ffmpeg = resolve_ffmpeg_path()
-    
-    out_fd, out_path = tempfile.mkstemp(suffix=".jpg")
-    os.close(out_fd)
-    # Build ffmpeg args list to avoid Windows quoting issues
-    args = [ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin"]
-    if headers:
-        try:
-            header_lines = [f"{k}: {v}" for k, v in headers.items()]
-            header_blob = "\r\n".join(header_lines)
-            args += ["-headers", header_blob]
-        except Exception:
-            pass
-
-    if seconds is None or (isinstance(seconds, (int, float)) and seconds <= 0):
-        # no seek, capture current
-        args += ["-i", path, "-frames:v", "1", "-q:v", "2", out_path, "-y"]
-    else:
-        if input_seek:
-            # fast seek for progressive inputs
-            args += ["-ss", str(seconds), "-i", path, "-frames:v", "1", "-q:v", "2", out_path, "-y"]
-        else:
-            # output seek for HLS/DASH
-            args += ["-i", path, "-ss", str(seconds), "-frames:v", "1", "-q:v", "2", out_path, "-y"]
-    try:
-        res = _run_cmd(args, timeout=20)
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"ffmpeg execution failed: {e}")
-    if res.returncode != 0:
-        raise HTTPException(status_code=500, detail=f"ffmpeg error: {res.stderr.decode(errors='ignore')}")
-    return out_path
-
-
 @app.get("/videos", response_model=List[StreamInfo])
 async def list_videos():
     """Return the catalog of available YouTube links."""
     return VIDEOS
-
-
-## Health endpoint removed after setup stabilization
 
 
 @app.get("/snapshot/stream/{stream_id}")
@@ -310,8 +172,6 @@ async def snapshot_stream(stream_id: str):
         return Response(content=data, media_type="image/jpeg")
     except HTTPException as e:
         raise
-
-
 
 
 @app.websocket("/ws/session/{session_id}")
