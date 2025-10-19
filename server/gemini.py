@@ -65,15 +65,7 @@ async def gemini_analyze_image(
     image_part = {"mime_type": "image/jpeg", "data": image_bytes}
     prompt_text = (
         (f"Context: {label}. " if label else "")
-        + "Analyze this image and create a detailed music prompt for AI music generation. "
-        "Describe: emotional atmosphere, genre(s), tempo, key instruments, and production style. "
-        "Be creative and specific! Consider celestial/space themes if relevant. "
-        "IMPORTANT NOTE!: If aliens are visible, suggest upbeat/futuristic music. Otherwise, default to ambient/cinematic. "
-        "Available styles include: ambient, orchestral, electronic, world music, jazz, rock, hip-hop, classical, "
-        "experimental, and countless subgenres. "
-        "Suggest specific instruments (synths, strings, drums, ethnic instruments, etc.) and moods "
-        "(dreamy, ominous, upbeat, chill, intense, psychedelic, etc.). "
-        "Output a concise but vivid music prompt suitable for Lyria AI."
++ "PROMPT THE MUSIC TO PLAY HANZ ZIMMER SLOW THEATRICAL MUSIC"
     )
     if user_prompt:
         prompt_text += f"\n\nUser preferences: {user_prompt}"

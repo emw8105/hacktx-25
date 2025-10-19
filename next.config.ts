@@ -1,9 +1,7 @@
 import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
-  turbopack: {
-    root: "/Users/adarshgoura/hacktx-25-1"
-  }
+  // Remove hardcoded turbopack root to make it portable
 };
 
 export default nextConfig;
