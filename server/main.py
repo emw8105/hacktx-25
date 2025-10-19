@@ -15,7 +15,14 @@ from utils import (
     ffmpeg_capture_frame as capture_frame_from_video,
     ffmpeg_copy_clip,
 )
-from gemini import gemini_analyze_image, lyria_start_stream, lyria_apply_prompt, LyriaStream
+from gemini import (
+    gemini_analyze_image,
+    lyria_start_stream,
+    lyria_apply_prompt,
+    LyriaStream,
+    lyria_set_config,
+    lyria_control,
+)
 import uuid
 import re
 
@@ -294,6 +301,13 @@ async def session_driver(websocket: WebSocket, session_id: str):
 
             audio_forward_task = asyncio.create_task(_forward_audio())
             await websocket.send_json({"status": "lyria_stream_started"})
+            # Apply initial prompt immediately if provided
+            try:
+                if user_prompt:
+                    await lyria_apply_prompt(lyria_stream, user_prompt)
+                    await websocket.send_json({"type": "lyria_prompt_applied", "initial": True})
+            except Exception as e:
+                await websocket.send_json({"type": "lyria_error", "error": str(e)})
         except Exception as e:
             await websocket.send_json({"error": f"lyria_start_failed: {e}"})
 
@@ -309,6 +323,23 @@ async def session_driver(websocket: WebSocket, session_id: str):
                     mtype = m.get("type")
                     if mtype == "ping":
                         await websocket.send_json({"type": "pong"})
+                    elif mtype == "control":
+                        # Control Lyria playback: play|pause|stop|reset_context
+                        action = str(m.get("action", "")).strip().lower()
+                        if lyria_stream and action:
+                            res = await lyria_control(lyria_stream, action)
+                            await websocket.send_json({"type": "lyria_control", "action": action, **res})
+                        else:
+                            await websocket.send_json({"type": "lyria_control", "ok": False, "error": "missing action or stream"})
+                    elif mtype == "set_config":
+                        # Update realtime generation config (bpm, temperature)
+                        bpm = m.get("bpm")
+                        temperature = m.get("temperature")
+                        if lyria_stream:
+                            res = await lyria_set_config(lyria_stream, bpm=bpm, temperature=temperature)
+                            await websocket.send_json({"type": "lyria_config", **res})
+                        else:
+                            await websocket.send_json({"type": "lyria_config", "ok": False, "error": "stream not ready"})
                     elif mtype == "set_prompt":
                         user_prompt = str(m.get("prompt", ""))
                         await websocket.send_json({"type": "prompt_set", "prompt": user_prompt})
@@ -374,7 +405,11 @@ async def session_driver(websocket: WebSocket, session_id: str):
                     offs = current_offset
                 data = await resolve_and_capture(path_or_url, source, offset_seconds=offs)
             except Exception as e:
-                await websocket.send_json({"error": f"capture failed: {e}"})
+                # If the client disconnected, attempting to send may fail; guard it
+                try:
+                    await websocket.send_json({"error": f"capture failed: {e}"})
+                except Exception:
+                    break
                 await asyncio.sleep(interval)
                 continue
 
@@ -394,10 +429,17 @@ async def session_driver(websocket: WebSocket, session_id: str):
                 if lyria_stream and prompt:
                     await lyria_apply_prompt(lyria_stream, prompt)
             except Exception as e:
-                await websocket.send_json({"type": "lyria_error", "error": str(e)})
+                try:
+                    await websocket.send_json({"type": "lyria_error", "error": str(e)})
+                except Exception:
+                    break
 
-            await websocket.send_json({"status": "snapshot_processed", "prompt": prompt})
-            await websocket.send_json({"status": "heartbeat"})
+            # Guard outgoing messages; if socket is closed, break the loop
+            try:
+                await websocket.send_json({"status": "snapshot_processed", "prompt": prompt})
+                await websocket.send_json({"status": "heartbeat"})
+            except Exception:
+                break
             await asyncio.sleep(interval)
 
     except WebSocketDisconnect:

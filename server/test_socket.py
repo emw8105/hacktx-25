@@ -87,6 +87,10 @@ async def run_ws_session(video, initial_prompt: str = "Test session prompt", que
                                 print(f"[json] message -> {data}")
                         except json.JSONDecodeError:
                             print(f"[text] {msg}")
+            except asyncio.CancelledError:
+                # Expected during shutdown when the task is cancelled
+                print("[receiver] cancelled")
+                return
             except Exception as e:
                 # websocket closing, timeout, etc.
                 print(f"[receiver] done: {e}")
@@ -114,7 +118,11 @@ async def run_ws_session(video, initial_prompt: str = "Test session prompt", que
         recv_task.cancel()
         try:
             await recv_task
+        except asyncio.CancelledError:
+            # Normal path when we cancel the receiver for shutdown
+            pass
         except Exception:
+            # Any other receiver error
             pass
 
     # Summary
