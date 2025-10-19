@@ -67,7 +67,7 @@ export default function StreamPage({ params }: StreamPageProps) {
 
   useEffect(() => {
     if (!streamId) return;
-    
+
     // Prevent double initialization
     if (hasInitializedRef.current) {
       console.log('Stream already initialized, skipping...');
@@ -275,10 +275,10 @@ export default function StreamPage({ params }: StreamPageProps) {
 
     return () => {
       console.log('Stream component unmounting (navigation away) - full cleanup...');
-      
+
       // Reset initialization flag
       hasInitializedRef.current = false;
-      
+
       // Stop audio playback
       if (sourceNodeRef.current) {
         try {
@@ -289,10 +289,10 @@ export default function StreamPage({ params }: StreamPageProps) {
         }
         sourceNodeRef.current = null;
       }
-      
+
       // Clear audio queue
       audioQueueRef.current = [];
-      
+
       // Close WebSocket
       if (wsRef.current) {
         try {
@@ -303,7 +303,7 @@ export default function StreamPage({ params }: StreamPageProps) {
         }
         wsRef.current = null;
       }
-      
+
       // Close audio context
       if (audioContextRef.current) {
         try {
@@ -367,7 +367,7 @@ export default function StreamPage({ params }: StreamPageProps) {
     if (!audioContextRef.current) {
       const ctx = new (window.AudioContext || (window as any).webkitAudioContext)();
       audioContextRef.current = ctx;
-      
+
       // Create gain node for volume control
       const gainNode = ctx.createGain();
       gainNode.connect(ctx.destination);
@@ -472,7 +472,7 @@ export default function StreamPage({ params }: StreamPageProps) {
   const toggleMute = useCallback(() => {
     const gainNode = gainNodeRef.current;
     if (!gainNode) return;
-    
+
     const newMutedState = !isMuted;
     setIsMuted(newMutedState);
     gainNode.gain.value = newMutedState ? 0 : volume;
@@ -713,11 +713,10 @@ export default function StreamPage({ params }: StreamPageProps) {
                   <button
                     onClick={toggleMute}
                     disabled={!isConnected}
-                    className={`flex items-center gap-2 px-3 py-1.5 rounded-full text-sm font-medium transition-all duration-300 ${
-                      isMuted
+                    className={`flex items-center gap-2 px-3 py-1.5 rounded-full text-sm font-medium transition-all duration-300 ${isMuted
                         ? 'bg-red-500/20 text-red-400 hover:bg-red-500/30'
                         : 'bg-white/10 text-slate-300 hover:bg-slate-700'
-                    } disabled:opacity-50 disabled:cursor-not-allowed`}
+                      } disabled:opacity-50 disabled:cursor-not-allowed`}
                   >
                     {isMuted ? (
                       <>
