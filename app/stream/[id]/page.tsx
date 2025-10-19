@@ -411,12 +411,11 @@ export default function StreamPage({ params }: StreamPageProps) {
   const cleanup = () => {
     console.log('Manual cleanup triggered...');
     
-    // Stop audio playback immediately
+    // Stop audio playback
     if (sourceNodeRef.current) {
       try {
         sourceNodeRef.current.stop();
         sourceNodeRef.current.disconnect();
-        console.log('Stopped audio source');
       } catch (e) {
         console.log('Error stopping audio source:', e);
       }
@@ -425,14 +424,24 @@ export default function StreamPage({ params }: StreamPageProps) {
     
     // Clear audio queue
     audioQueueRef.current = [];
-    console.log('Cleared audio queue');
     
-    // Close WebSocket connection immediately
+    // Send disconnect message to server before closing WebSocket
+    if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+      try {
+        wsRef.current.send(JSON.stringify({
+          type: 'disconnect',
+          reason: 'user_stop'
+        }));
+        console.log('Sent disconnect message to server');
+      } catch (e) {
+        console.log('Error sending disconnect message:', e);
+      }
+    }
+    
+    // Close WebSocket
     if (wsRef.current) {
       try {
-        console.log('Closing WebSocket connection...');
-        wsRef.current.close(1000, 'User requested disconnect');
-        console.log('WebSocket closed');
+        wsRef.current.close();
       } catch (e) {
         console.log('Error closing WebSocket:', e);
       }
@@ -443,7 +452,6 @@ export default function StreamPage({ params }: StreamPageProps) {
     if (audioContextRef.current) {
       try {
         audioContextRef.current.close();
-        console.log('Audio context closed');
       } catch (e) {
         console.log('Error closing audio context:', e);
       }
@@ -453,7 +461,6 @@ export default function StreamPage({ params }: StreamPageProps) {
     // Reset states
     setIsAudioPlaying(false);
     setIsConnected(false);
-    console.log('Cleanup completed');
   };
 
   // Cleanup audio and WebSocket on unmount
@@ -495,14 +502,25 @@ export default function StreamPage({ params }: StreamPageProps) {
       // Clear audio queue
       audioQueueRef.current = [];
       
-      // Close WebSocket connection
+      // Send disconnect message to server before closing WebSocket
+      if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+        try {
+          wsRef.current.send(JSON.stringify({
+            type: 'disconnect',
+            reason: 'page_unload'
+          }));
+          console.log('Sent disconnect message to server on page unload');
+        } catch (e) {
+          console.log('Error sending disconnect message on unload:', e);
+        }
+      }
+      
+      // Close WebSocket
       if (wsRef.current) {
         try {
-          console.log('Closing WebSocket on page unload...');
-          wsRef.current.close(1000, 'Page unload');
-          console.log('WebSocket closed on page unload');
+          wsRef.current.close();
         } catch (e) {
-          console.log('Error closing WebSocket on unload:', e);
+          console.log('Error closing WebSocket:', e);
         }
         wsRef.current = null;
       }
