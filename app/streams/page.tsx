@@ -81,10 +81,12 @@ export default function StreamsPage() {
     loadVideos();
   }, []);
 
+
   const handleStreamClick = (streamId: string) => {
     // Navigate to stream page
     window.location.href = `/stream/${streamId}`;
   };
+
 
   const handleCreateCustom = () => {
     setShowCustomModal(true);

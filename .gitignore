@@ -3,6 +3,7 @@ snapshots/
 uploads/
 *.mp4
 .venv/
+!lyria_header.mp4
 
 # dependencies
 /node_modules
