@@ -26,6 +26,7 @@ export default function StreamPage({ params }: StreamPageProps) {
   const [lastPrompt, setLastPrompt] = useState<string>("");
   const [youtubeVideoId, setYoutubeVideoId] = useState<string | null>(null);
   const [isClient, setIsClient] = useState(false);
+  const [isControlsExpanded, setIsControlsExpanded] = useState(false);
   const wsRef = useRef<WebSocket | null>(null);
 
   // Extract YouTube video ID from URL
@@ -155,7 +156,7 @@ export default function StreamPage({ params }: StreamPageProps) {
 
 
   return (
-    <div className="min-h-screen bg-black relative overflow-hidden">
+    <div className="min-h-screen bg-black relative overflow-hidden" style={{ overflow: 'hidden', height: '100vh' }}>
       {/* Video Background */}
       <div className="absolute inset-0">
         {isClient && (
@@ -164,8 +165,8 @@ export default function StreamPage({ params }: StreamPageProps) {
             loop
             muted
             playsInline
-            className="w-full h-full object-cover"
-            style={{ filter: 'blur(1px)', animationDuration: '20s' }}
+            className="w-full h-full object-cover fixed"
+            style={{ filter: 'blur(1px)' }}
           >
             <source src="/lyria_header.mp4" type="video/mp4" />
             Your browser does not support the video tag.
@@ -191,39 +192,33 @@ export default function StreamPage({ params }: StreamPageProps) {
       </div>
 
       {/* Main Content */}
-      <main className="relative z-10 container mx-auto px-6 pt-32 pb-20">
+      <main className={`relative z-10 container mx-auto px-6 pt-20 transition-all duration-500 ${
+        isControlsExpanded ? 'pb-96' : 'pb-20'
+      }`}>
         <div className="max-w-6xl mx-auto">
           {/* Stream Header */}
-          <div className="mb-6">
+          <div className="mb-8">
             {loading ? (
-              <div className="flex items-center gap-2">
-                <Loader2 className="w-5 h-5 text-sky-400 animate-spin" />
+              <div className="flex items-center justify-center gap-2">
+                <Loader2 className="w-5 h-5 text-cyan-400 animate-spin" />
                 <span className="text-slate-400">Loading stream...</span>
               </div>
             ) : currentVideo ? (
-              <>
-                <h1 className="text-3xl font-semibold text-white mb-2">{currentVideo.name}</h1>
-                <p className="text-slate-300">
-                  {currentVideo.type === 'stream' ? 'Live stream with AI music generation' : 'Video with AI music generation'}
-                </p>
-                <div className="flex items-center gap-4 mt-2">
-                  <div className="flex items-center gap-2 text-sm text-slate-400">
+              <div className="flex items-center justify-between">
+                <h1 className="text-4xl font-light text-white">{currentVideo.name}</h1>
+                <div className="flex items-center gap-6 text-sm text-slate-400">
+                  <div className="flex items-center gap-2">
                     <Users className="w-4 h-4" />
                     <span>{listeners.toLocaleString()} listening</span>
                   </div>
-                  <div className="flex items-center gap-2 text-sm">
+                  <div className="flex items-center gap-2">
                     <div className={`w-2 h-2 rounded-full ${isConnected ? 'bg-green-500' : 'bg-red-500'}`}></div>
                     <span className={isConnected ? 'text-green-400' : 'text-red-400'}>
                       {isConnected ? 'Connected' : 'Connecting...'}
                     </span>
                   </div>
-                  {sessionStatus && (
-                    <div className="text-sm text-slate-400">
-                      {sessionStatus}
-                    </div>
-                  )}
                 </div>
-              </>
+              </div>
             ) : (
               <div className="text-center py-8">
                 <h1 className="text-2xl font-semibold text-white mb-2">Stream Not Found</h1>
@@ -232,130 +227,69 @@ export default function StreamPage({ params }: StreamPageProps) {
             )}
           </div>
 
-          <div className="grid lg:grid-cols-3 gap-6">
-            {/* Video Player */}
-            <div className="lg:col-span-2">
-              <Card className="bg-slate-900/50 backdrop-blur-md border-slate-700/50">
-                <CardContent className="p-0">
-                  <div className="relative aspect-video bg-slate-800 rounded-lg overflow-hidden">
-                    {youtubeVideoId ? (
-                      <div className="w-full h-full relative overflow-hidden rounded-lg">
-                        <iframe
-                          width="100%"
-                          height="100%"
-                          src={`https://www.youtube.com/embed/${youtubeVideoId}?autoplay=1&controls=1&showinfo=0&rel=0&modestbranding=1&fs=1&cc_load_policy=0&iv_load_policy=3&autohide=0`}
-                          title={currentVideo?.name || 'Video'}
-                          frameBorder="0"
-                          allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
-                          allowFullScreen
-                          className="absolute inset-0 w-full h-full rounded-lg"
-                          style={{ 
-                            border: 'none',
-                            outline: 'none',
-                            borderRadius: '0.5rem'
-                          }}
-                        />
+          {/* Centered Video Player */}
+          <div className="mb-8">
+            <div className="bg-black/40 border border-white/10 rounded-2xl overflow-hidden">
+              <div className="relative aspect-[16/9]">
+                {youtubeVideoId ? (
+                  <iframe
+                    width="100%"
+                    height="100%"
+                    src={`https://www.youtube.com/embed/${youtubeVideoId}?autoplay=1&controls=1&showinfo=0&rel=0&modestbranding=1&fs=1&cc_load_policy=0&iv_load_policy=3&autohide=0`}
+                    title={currentVideo?.name || 'Video'}
+                    frameBorder="0"
+                    allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+                    allowFullScreen
+                    className="w-full h-full"
+                    style={{ 
+                      border: 'none',
+                      outline: 'none'
+                    }}
+                  />
+                ) : snapshotUrl ? (
+                  <img 
+                    src={snapshotUrl} 
+                    alt="Video snapshot" 
+                    className="w-full h-full object-cover"
+                    onLoad={() => console.log('Snapshot loaded successfully')}
+                    onError={(e) => {
+                      console.error('Failed to load snapshot:', e);
+                      setSessionStatus('Failed to load video snapshot');
+                    }}
+                  />
+                ) : (
+                  <div className="w-full h-full flex items-center justify-center bg-slate-800">
+                    <div className="text-center">
+                      <div className="w-16 h-16 rounded-full bg-slate-700 flex items-center justify-center mx-auto mb-4">
+                        <ImageIcon className="w-8 h-8 text-slate-400" />
                       </div>
-                    ) : snapshotUrl ? (
-                      <img 
-                        src={snapshotUrl} 
-                        alt="Video snapshot" 
-                        className="w-full h-full object-cover"
-                        onLoad={() => console.log('Snapshot loaded successfully')}
-                        onError={(e) => {
-                          console.error('Failed to load snapshot:', e);
-                          setSessionStatus('Failed to load video snapshot');
-                        }}
-                      />
-                    ) : (
-                      <div className="absolute inset-0 flex items-center justify-center">
-                        <div className="text-center">
-                          <div className="w-16 h-16 rounded-full bg-slate-700 flex items-center justify-center mx-auto mb-4">
-                            <ImageIcon className="w-8 h-8 text-slate-400" />
-                          </div>
-                          <p className="text-slate-400">Loading video...</p>
-                          {currentVideo && (
-                            <p className="text-xs text-slate-500 mt-2">
-                              Video: {currentVideo.name} ({currentVideo.type})
-                            </p>
-                          )}
-                        </div>
-                      </div>
-                    )}
+                      <p className="text-slate-400">Loading video...</p>
+                    </div>
                   </div>
-                </CardContent>
-              </Card>
+                )}
+              </div>
             </div>
 
-            {/* Music Controls */}
-            <div className="space-y-6">
-              {/* Query Input */}
-              <Card className="bg-slate-900/50 backdrop-blur-md border-slate-700/50">
-                <CardContent className="p-6">
-                  <h3 className="text-lg font-semibold text-white mb-4">Modify Music</h3>
-                  <div className="space-y-4">
-                    <div>
-                      <label className="text-sm text-slate-300 mb-2 block">
-                        Describe how you want the music to change:
-                      </label>
-                      <div className="flex gap-2">
-                        <Input
-                          value={query}
-                          onChange={(e) => setQuery(e.target.value)}
-                          placeholder="e.g., 'make it more upbeat' or 'add piano'"
-                          className="bg-slate-800 border-slate-600 text-white placeholder-slate-400"
-                          onKeyPress={(e) => e.key === 'Enter' && handleQuerySubmit()}
-                        />
-                        <Button
-                          onClick={handleQuerySubmit}
-                          size="sm"
-                          className="rounded-full bg-sky-500 hover:bg-sky-600"
-                        >
-                          <Send className="w-4 h-4" />
-                        </Button>
-                      </div>
-                    </div>
-                  </div>
-                </CardContent>
-              </Card>
-
-              {/* AI Generated Prompt */}
-              {lastPrompt && (
-                <Card className="bg-slate-900/50 backdrop-blur-md border-slate-700/50">
-                  <CardContent className="p-6">
-                    <h3 className="text-lg font-semibold text-white mb-4">AI Analysis</h3>
-                    <div className="bg-slate-800/50 rounded-lg p-4">
-                      <p className="text-slate-300 text-sm">{lastPrompt}</p>
-                    </div>
-                  </CardContent>
-                </Card>
-              )}
-
-              {/* Quick Suggestions */}
-              <Card className="bg-slate-900/50 backdrop-blur-md border-slate-700/50">
-                <CardContent className="p-6">
-                  <h3 className="text-lg font-semibold text-white mb-4">Quick Suggestions</h3>
-                  <div className="space-y-2">
-                    {[
-                      "Make it more energetic",
-                      "Add orchestral elements", 
-                      "Slow down the tempo",
-                      "Add electronic sounds",
-                      "Make it more ambient"
-                    ].map((suggestion, index) => (
-                      <Button
-                        key={index}
-                        variant="outline"
-                        size="sm"
-                        className="w-full justify-start text-left border-slate-600 hover:border-sky-400 hover:text-sky-400"
-                        onClick={() => setQuery(suggestion)}
-                      >
-                        {suggestion}
-                      </Button>
-                    ))}
-                  </div>
-                </CardContent>
-              </Card>
+            {/* Music Modification Bar */}
+            <div className="bg-black/40 border border-white/10 rounded-2xl p-6">
+              <div className="flex items-center gap-4">
+                <div className="flex-1">
+                  <Input
+                    value={query}
+                    onChange={(e) => setQuery(e.target.value)}
+                    placeholder="Describe how you want the music to change..."
+                    className="bg-slate-900 border-slate-600 text-white placeholder-slate-400 rounded-full px-6 py-3"
+                    onKeyPress={(e) => e.key === 'Enter' && handleQuerySubmit()}
+                  />
+                </div>
+                <Button
+                  onClick={handleQuerySubmit}
+                  disabled={!query.trim()}
+                  className="bg-gradient-to-r from-blue-500 to-cyan-400 hover:from-blue-600 hover:to-cyan-500 text-white px-6 py-3 rounded-full transition-all duration-300 hover:scale-105 shadow-lg shadow-blue-500/25 disabled:opacity-50 disabled:cursor-not-allowed"
+                >
+                  <Send className="w-5 h-5" />
+                </Button>
+              </div>
             </div>
           </div>
         </div>
@@ -366,6 +300,7 @@ export default function StreamPage({ params }: StreamPageProps) {
         onParameterChange={handleDJParameterChange}
         isConnected={isConnected}
         isPlaying={true}
+        onExpandedChange={setIsControlsExpanded}
       />
     </div>
   );

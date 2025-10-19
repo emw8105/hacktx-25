@@ -155,9 +155,9 @@ export default function StreamsPage() {
         <div className="mb-6">
           <div className="flex items-center justify-between mb-4">
             <div className="text-left">
-              <h1 className="text-2xl md:text-3xl font-normal tracking-tight leading-tight text-white mb-1">
-                Live <span className="text-sky-400">Music Generation</span>
-              </h1>
+               <h1 className="text-3xl md:text-4xl font-normal tracking-tight leading-tight text-white mb-1">
+                 Live <span className="text-sky-400">Music Generation</span>
+               </h1>
               <p className="text-sm text-slate-300">
                 Experience real-time AI music generation from live video streams.
               </p>
@@ -202,10 +202,10 @@ export default function StreamsPage() {
                     onClick={() => handleStreamClick(video.id)}
                     className="group cursor-pointer"
                   >
-                    {/* Card with border and padding */}
-                    <div className="bg-slate-900/80 backdrop-blur-md border-2 border-slate-700/70 rounded-xl p-3 hover:border-sky-400/50 transition-all">
+                     {/* Card with border and padding */}
+                     <div className="bg-slate-900 border border-slate-700 rounded-xl p-3 hover:border-sky-400/50 transition-all">
                       {/* Thumbnail - floating inside card */}
-                      <div className="relative aspect-video bg-slate-800/50 rounded-lg overflow-hidden">
+                      <div className="relative aspect-video bg-slate-800 rounded-lg overflow-hidden">
                         {thumbnailUrl ? (
                           <img 
                             src={thumbnailUrl} 
