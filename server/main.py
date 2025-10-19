@@ -11,6 +11,10 @@ import shlex
 from pathlib import Path
 import shutil
 import uvicorn
+import aiofiles
+import asyncio
+import yt_dlp as ytdlp
+from utils import _run_cmd, process_upload, save_bytes_snapshot, fetch_url_bytes as _fetch_url_bytes
 
 # Simple in-memory catalog for demo; replace with DB in production
 STREAMS = [
@@ -40,13 +44,6 @@ class StreamInfo(BaseModel):
     id: str
     name: str
     source: str
-
-
-# function to run shell commands for ffmpeg/yt-dlp
-def _run_cmd(cmd: str, timeout: int = 10) -> subprocess.CompletedProcess:
-    """Run a shell command and return CompletedProcess. Raises subprocess.CalledProcessError on failure."""
-    parts = shlex.split(cmd)
-    return subprocess.run(parts, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=timeout)
 
 
 def capture_frame_from_video(path: str, seconds: int = 3) -> str:
@@ -129,9 +126,6 @@ async def upload_video(file: UploadFile = File(...), background_tasks: Backgroun
         content = await file.read()
         f.write(content)
 
-    # schedule background processing (uses local task function)
-    from .tasks import process_upload
-
     if background_tasks is not None:
         background_tasks.add_task(process_upload, path, file.filename)
         return {"status": "processing_in_background", "file": file_id}
@@ -174,31 +168,23 @@ async def snapshot_stream(stream_id: str):
         detail = str(e.detail)
         if "ffmpeg not found" in detail or "ffmpeg" in detail:
             try:
-                # Use yt_dlp to get thumbnail URL
-                import yt_dlp as ytdlp
-                import requests
 
                 ydl_opts = {"quiet": True, "no_warnings": True, "format": "best"}
                 with ytdlp.YoutubeDL(ydl_opts) as ydl:
                     info = ydl.extract_info(stream["source"], download=False)
                 thumb = info.get("thumbnail")
                 if thumb:
-                    r = requests.get(thumb, timeout=10)
-                    if r.status_code == 200:
-                        # download image to /snapshots, create snapshots dir if not exists
-                        # use a UTC timestamp in the filename so names are unique and ordered
-                        os.makedirs("snapshots", exist_ok=True)
-                        from datetime import datetime
-                        ts = datetime.utcnow().strftime('%Y%m%d%H%M%S%f')
-                        filename = f"{stream_id}_{ts}.jpg"
-                        path = os.path.join("snapshots", filename)
-                        with open(path, "wb") as f:
-                            f.write(r.content)
-                            f.flush()
-                        return Response(content=r.content, media_type=r.headers.get("Content-Type", "image/jpeg"))
+                    data = await _fetch_url_bytes(thumb)
+                    if data:
+                        # async save to keep real-time logic uninterrupted
+                        try:
+                            asyncio.create_task(save_bytes_snapshot(stream_id, data))
+                        except Exception:
+                            loop = asyncio.get_running_loop()
+                            loop.run_in_executor(None, lambda: open(os.path.join("snapshots", f"{stream_id}_manual.jpg"), "wb").write(data))
+                        return Response(content=data, media_type="image/jpeg")
             except Exception:
                 pass
-        # re-raise the original exception if fallback failed
         raise
 
 
@@ -221,5 +207,4 @@ async def download_video(filename: str):
 
 
 if __name__ == "__main__":
-    # Allow running the server with: python main.py
     uvicorn.run("main:app", host="0.0.0.0", port=8000, reload=True)

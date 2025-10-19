@@ -31,7 +31,7 @@ def main():
     r = requests.get(f"{BASE}/snapshot/stream/{stream_id}", stream=True, timeout=20)
     print("snapshot status", r.status_code)
     if r.status_code == 200:
-        print("saved", f"snapshot_{stream_id}.jpg")
+        print("saved snapshot to snapshots/")
     else:
         print(r.text)
 
