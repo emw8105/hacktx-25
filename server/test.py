@@ -1,4 +1,5 @@
 import os
+import sys
 import requests
 import time
 
@@ -34,17 +35,19 @@ def main():
         print("no videos returned")
         return
 
-    # Prefer a stream entry for snapshotting
-    stream_entry = None
-    for v in videos:
-        if v.get("type") == "stream":
-            stream_entry = v
-            break
-    if not stream_entry:
-        stream_entry = videos[0]
+    # can either run "python test.py <VIDEO_ID>" or set VIDEO_ID env var, or it will select the ISS stream by default (which is videos[0])
+    target_id = os.environ.get("VIDEO_ID") or (sys.argv[1] if len(sys.argv) > 1 else None)
+    chosen = None
+    if target_id:
+        chosen = next((v for v in videos if v.get("id") == target_id), None)
+        if not chosen:
+            print(f"Requested VIDEO_ID '{target_id}' not found. Available ids: {[v.get('id') for v in videos]}")
+            return
+    else:
+        chosen = videos[0] # Default: pick the first entry
 
-    video_id = stream_entry["id"]
-    print(f"requesting snapshot for {video_id} (type={stream_entry.get('type')})")
+    video_id = chosen["id"]
+    print(f"requesting snapshot for {video_id} (type={chosen.get('type')})")
 
     endpoint = f"{BASE}/snapshot/stream/{video_id}"
     resp = requests.get(endpoint, timeout=30)

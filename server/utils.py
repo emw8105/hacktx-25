@@ -8,9 +8,15 @@ from datetime import datetime
 # requests and aiofiles are optional runtime deps; import them only where used
 
 
-def _run_cmd(cmd: str, timeout: int = 10) -> subprocess.CompletedProcess:
-    """Run a shell command and return CompletedProcess. Caller inspects returncode/stdout/stderr."""
-    parts = shlex.split(cmd)
+def _run_cmd(cmd: str | list, timeout: int = 10) -> subprocess.CompletedProcess:
+    """Run a command and return CompletedProcess. Accepts a string or a list of args.
+
+    On Windows, we split with posix=False to avoid treating backslashes as escapes.
+    """
+    if isinstance(cmd, str):
+        parts = shlex.split(cmd, posix=(os.name != "nt"))
+    else:
+        parts = cmd
     return subprocess.run(parts, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=timeout)
 
 

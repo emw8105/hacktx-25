@@ -1,49 +1,64 @@
-Snapshot endpoints and optional tools
------------------------------------
+HackTX-25 Backend (FastAPI)
+---------------------------
 
-The server provides two snapshot endpoints used by the client landing page to show a preview image:
+This folder contains a FastAPI-based backend for the HackTX-25 project (celestial livestreams → Gemini text → Lyria RealTime audio).
+
+What's here:
+- `main.py` – FastAPI app with endpoints and a WebSocket session driver.
+- `utils.py` – Async file I/O, snapshot saving, small helpers.
+- `gemini.py` – Gemini-analysis stub (replace with real API calls).
+- `requirements.txt` – Python dependencies.
+- `test.py` – Tiny smoke script that exercises a couple endpoints.
+
+Windows setup (PowerShell)
+--------------------------
+
+1) Create and activate a virtual environment (optional but recommended)
+
+```
+cd server
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+```
+
+2) Install Python dependencies
+
+```
+pip install -r requirements.txt
+```
+
+3) Run the API server
+
+From the `server` folder you can use either approach:
+
+```
+# Option A: python entrypoint
+python .\main.py
+
+# Option B: uvicorn directly
+uvicorn main:app --reload --host 0.0.0.0 --port 8000
+```
+
+4) Quick check
+
+Open in your browser: http://127.0.0.1:8000/videos – you should see a list of demo entries.
+
+Snapshot endpoints
+------------------
+
 - `GET /snapshot/stream/{stream_id}`
-	- Captures a single frame from the current livestream (YouTube) and returns a JPEG.
-	- Requires `yt-dlp` (to resolve the direct stream URL) and `ffmpeg` (to extract a frame). If these tools
-- `GET /snapshot/video/{filename}`
-	- Captures a single frame from an uploaded video at ~3 seconds offset and returns a JPEG.
-	- Requires `ffmpeg` for frame extraction.
-MVP vs worker mode
--------------------
+	- Captures a real frame from a YouTube livestream and returns a JPEG.
+	- Requires both `yt-dlp` and `ffmpeg`.
 
-For rapid hackathon development, the server defaults to using FastAPI BackgroundTasks to process uploads
-in the background (no Redis required). This is sufficient for light workloads and demos. For heavier
-processing (frame extraction for long videos, high concurrency, or production), run Redis + RQ and
-configure the upload endpoint to enqueue work to RQ instead of BackgroundTasks.
-Installing optional tools (Windows examples)
-------------------------------------------
+WebSocket session
+-----------------
 
-1. ffmpeg: download a Windows static build from https://ffmpeg.org and add it to PATH.
-2. yt-dlp: install with pip in your venv: `pip install yt-dlp` or download the exe and add to PATH.
+- `GET /ws/session/{session_id}`
+	- Client sends: `{ type: "start", source: "stream"|"video"|"upload", id: "...", prompt: "..." }`
+	- Server captures snapshots periodically, saves them, runs `gemini.py` stub to produce a music prompt, and sends status updates.
 
-If you do not want to install these tools you can still use the server for uploads and background processing
-— the snapshot endpoints will just return errors until the tools are installed.
-HackTX-25 Backend
+Notes
+-----
 
-This folder contains a FastAPI-based backend skeleton for the HackTX-25 project (celestial livestreams -> Gemini text -> Lyria RealTime audio).
-
-What is included:
-- `server/main.py`: FastAPI app with endpoints and a WebSocket stub for audio streaming.
-- `server/tasks.py`: background task stubs for processing uploads.
-- `requirements.txt`: Python dependencies for development.
-
-Quickstart (Windows PowerShell):
-
-1. Install deps:
-```
-pip install -r server\requirements.txt
-```
-
-2. Run the FastAPI app:
-```
-uvicorn server.main:app --reload --host 0.0.0.0 --port 8000
-```
-
-Notes:
-- Gemini and Lyria calls are stubbed. Insert real API calls in `server/tasks.py` and in the WebSocket handler in `server/main.py`.
-- This is a minimal skeleton to get started rapidly during the hackathon.
+- ffmpeg is resolved solely via `imageio-ffmpeg` to keep setup simple across Windows/macOS/Linux.
+- Gemini and Lyria calls are stubs; wire in real APIs in `gemini.py` and the WebSocket handler in `main.py`.
