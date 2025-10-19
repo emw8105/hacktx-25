@@ -67,7 +67,7 @@ export default function HeroPage() {
       const endDate = new Date().toISOString().split('T')[0];
       const startDate = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString().split('T')[0];
       const response = await fetch(
-        `https://api.nasa.gov/DONKI/FLR?startDate=${startDate}&endDate=${endDate}&api_key=L80dgT0OGiMmXTnIr1GlvC4xdzf4DGjnWbRcKmLW`
+        `https://api.nasa.gov/DONKI/FLR?startDate=${startDate}&endDate=${endDate}&api_key=${process.env.NASA_API_KEY}`
       );
       const data = await response.json();
       setNasaData(data);
