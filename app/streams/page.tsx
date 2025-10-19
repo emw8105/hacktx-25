@@ -157,10 +157,10 @@ export default function StreamsPage() {
         <div className="mb-6">
           <div className="flex items-center justify-between mb-4">
             <div className="text-left">
-               <h1 className="text-4xl md:text-5xl font-light tracking-tight leading-tight text-white mb-4">
+               <h1 className="text-3xl md:text-4xl font-normal tracking-tight leading-tight text-white mb-1">
                  Live <span className="text-sky-400">Music Generation</span>
                </h1>
-              <p className="text-lg text-slate-300">
+              <p className="text-sm text-slate-300">
                 Experience real-time AI music generation from live video streams.
               </p>
             </div>
@@ -239,7 +239,7 @@ export default function StreamsPage() {
                       {/* Info - Inside card below thumbnail */}
                       <div className="mt-2">
                         <div className="flex items-start justify-between gap-2">
-                          <h3 className="text-white text-base font-bold font-medium line-clamp-2 leading-snug flex-1">
+                          <h3 className="text-white text-sm font-medium line-clamp-2 leading-snug flex-1">
                             {video.name}
                           </h3>
                           <span className="text-sm text-slate-400 whitespace-nowrap flex-shrink-0 mt-0.5">

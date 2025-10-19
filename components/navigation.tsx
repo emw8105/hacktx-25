@@ -50,14 +50,14 @@ export function Navigation() {
               Showcase
             </Link>
             <Link 
-              href="/radio" 
+              href="/about" 
               className={`px-6 py-2.5 rounded-full text-sm font-medium transition-all ${
-                pathname === '/radio' 
+                pathname === '/about' 
                   ? 'bg-gradient-to-r from-blue-500 to-cyan-400 text-white shadow-lg shadow-blue-500/25' 
                   : 'bg-transparent text-slate-300 border border-slate-600/50 hover:border-slate-500 hover:bg-slate-800/30'
               }`}
             >
-              Radio
+              About
             </Link>
           </div>
         </div>
