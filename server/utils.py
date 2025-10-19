@@ -96,3 +96,8 @@ def process_upload(path: str, original_filename: str):
 
     print(f"Finished processing, audio: {audio_path}")
     return {"audio": audio_path, "captions": captions}
+
+
+
+
+
