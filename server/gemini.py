@@ -65,7 +65,7 @@ async def gemini_analyze_image(
     image_part = {"mime_type": "image/jpeg", "data": image_bytes}
     prompt_text = (
         (f"Context: {label}. " if label else "")
-        + "Analyze this image and create a detailed music prompt for AI music generation. "
++ "Analyze this image and create a detailed music prompt for AI music generation. "
         "Describe: emotional atmosphere, genre(s), tempo, key instruments, and production style. "
         "Be creative and specific! Consider celestial/space themes if relevant. "
         "IMPORTANT NOTE!: If aliens are visible, suggest upbeat/futuristic music. Otherwise, default to ambient/cinematic. "
