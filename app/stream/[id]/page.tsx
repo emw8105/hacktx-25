@@ -4,8 +4,8 @@ import { Navigation } from "@/components/navigation";
 import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Send, Users, Loader2, Image as ImageIcon, Play, Pause, Volume2 } from "lucide-react";
-import { useState, useEffect, useRef } from "react";
+import { Send, Users, Loader2, Image as ImageIcon, Play, Pause, Volume2, VolumeX } from "lucide-react";
+import { useState, useEffect, useRef, useCallback } from "react";
 import { createWebSocketConnection, startStreamingSession, getVideoSnapshot, getUploadSnapshot, fetchVideos, waitForWebSocketReady, type Video } from "@/lib/api";
 import DJControls, { type DJParameters } from "@/components/dj-controls";
 
@@ -32,16 +32,17 @@ export default function StreamPage({ params }: StreamPageProps) {
 
   // Audio state
   const [isAudioPlaying, setIsAudioPlaying] = useState(false);
-  const [isAudioConnecting, setIsAudioConnecting] = useState(false);
-  const [audioContext, setAudioContext] = useState<AudioContext | null>(null);
-  const [audioQueue, setAudioQueue] = useState<AudioBuffer[]>([]);
   const [isProcessingQuery, setIsProcessingQuery] = useState(false);
   const [userPromptActive, setUserPromptActive] = useState(false);
+  const [isMuted, setIsMuted] = useState(false);
+  const [volume, setVolume] = useState(1.0); // 0.0 to 1.0
 
   // Audio refs
   const audioContextRef = useRef<AudioContext | null>(null);
   const audioQueueRef = useRef<AudioBuffer[]>([]);
   const sourceNodeRef = useRef<AudioBufferSourceNode | null>(null);
+  const gainNodeRef = useRef<GainNode | null>(null);
+  const hasInitializedRef = useRef(false);
 
   // Extract YouTube video ID from URL
   const extractYouTubeId = (url: string): string | null => {
@@ -58,7 +59,7 @@ export default function StreamPage({ params }: StreamPageProps) {
     };
     extractId();
   }, [params]);
-  
+
   // Set isClient once on mount
   useEffect(() => {
     setIsClient(true);
@@ -66,6 +67,13 @@ export default function StreamPage({ params }: StreamPageProps) {
 
   useEffect(() => {
     if (!streamId) return;
+    
+    // Prevent double initialization
+    if (hasInitializedRef.current) {
+      console.log('Stream already initialized, skipping...');
+      return;
+    }
+    hasInitializedRef.current = true;
 
     const initializeStream = async () => {
       try {
@@ -158,29 +166,40 @@ export default function StreamPage({ params }: StreamPageProps) {
 
             // Handle other JSON messages
             if (data.status === 'session_started') {
-              setIsConnected(true);
+              // Only update if not already connected to avoid re-render
+              if (!wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) {
+                setIsConnected(true);
+              }
               setSessionStatus('Session started');
             } else if (data.status === 'snapshot_processed') {
               if (userPromptActive) {
-                setSessionStatus('User prompt active - ignoring automatic snapshot');
                 console.log('Ignoring automatic snapshot because user prompt is active');
+                // Don't update status to avoid re-render
               } else {
-                setSessionStatus('Processing snapshot...');
+                // Batch state updates
                 if (data.prompt) {
                   setLastPrompt(data.prompt);
                 }
+                setSessionStatus('Processing snapshot...');
               }
             } else if (data.status === 'heartbeat') {
-              setSessionStatus('Connected');
+              // Don't update status on heartbeat to avoid unnecessary re-renders
+              // setSessionStatus('Connected');
             } else if (data.status === 'lyria_stream_started') {
               console.log('Lyria stream started');
-              setIsAudioPlaying(true);
+              // Only update if not already playing
+              setIsAudioPlaying(prev => {
+                if (prev) return prev; // Already playing, don't trigger re-render
+                return true;
+              });
             } else if (data.type === 'lyria_playback_started') {
               console.log('Audio playback started');
+              // Don't set state here, already set by lyria_stream_started
             } else if (data.type === 'query_result') {
               console.log('Query result received:', data);
               setIsProcessingQuery(false);
               if (data.prompt) {
+                // Batch these updates
                 setLastPrompt(data.prompt);
                 setSessionStatus('Music updated with your prompt');
               }
@@ -189,8 +208,8 @@ export default function StreamPage({ params }: StreamPageProps) {
 
               // Handle Gemini API errors gracefully
               if (data.error.includes('gemini failed')) {
-                setSessionStatus('AI analysis temporarily unavailable - audio continues');
                 console.log('Gemini API error, but audio should continue playing');
+                // Don't update status to avoid re-render on this common error
               } else {
                 setSessionStatus(`Error: ${data.error}`);
               }
@@ -255,13 +274,51 @@ export default function StreamPage({ params }: StreamPageProps) {
     initializeStream();
 
     return () => {
+      console.log('Stream component unmounting (navigation away) - full cleanup...');
+      
+      // Reset initialization flag
+      hasInitializedRef.current = false;
+      
+      // Stop audio playback
+      if (sourceNodeRef.current) {
+        try {
+          sourceNodeRef.current.stop();
+          sourceNodeRef.current.disconnect();
+        } catch (e) {
+          console.log('Error stopping audio on unmount:', e);
+        }
+        sourceNodeRef.current = null;
+      }
+      
+      // Clear audio queue
+      audioQueueRef.current = [];
+      
+      // Close WebSocket
       if (wsRef.current) {
-        wsRef.current.close();
+        try {
+          wsRef.current.close(1000, 'Component unmounted');
+          console.log('WebSocket closed on unmount');
+        } catch (e) {
+          console.log('Error closing WebSocket on unmount:', e);
+        }
+        wsRef.current = null;
+      }
+      
+      // Close audio context
+      if (audioContextRef.current) {
+        try {
+          audioContextRef.current.close();
+          console.log('Audio context closed on unmount');
+        } catch (e) {
+          console.log('Error closing audio context on unmount:', e);
+        }
+        audioContextRef.current = null;
+        gainNodeRef.current = null;
       }
     };
   }, [streamId]); // Only depend on streamId, not params!
 
-  const handleQuerySubmit = () => {
+  const handleQuerySubmit = useCallback(() => {
     if (query.trim() && wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
       // Send query to WebSocket for music modification
       console.log("Sending query:", query);
@@ -283,9 +340,9 @@ export default function StreamPage({ params }: StreamPageProps) {
         console.log('User prompt period ended, automatic snapshots will resume');
       }, 30000);
     }
-  };
+  }, [query]); // Only re-create when query changes
 
-  const handleDJParameterChange = (params: DJParameters) => {
+  const handleDJParameterChange = useCallback((params: DJParameters) => {
     if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
       // Send DJ parameters to the backend for Lyria control
       const djMessage = {
@@ -303,14 +360,19 @@ export default function StreamPage({ params }: StreamPageProps) {
       console.log("Sending DJ parameters:", djMessage);
       wsRef.current.send(JSON.stringify(djMessage));
     }
-  };
+  }, []); // No dependencies - uses ref which is stable
 
   // Audio handling functions
   const initializeAudioContext = async () => {
     if (!audioContextRef.current) {
       const ctx = new (window.AudioContext || (window as any).webkitAudioContext)();
       audioContextRef.current = ctx;
-      setAudioContext(ctx);
+      
+      // Create gain node for volume control
+      const gainNode = ctx.createGain();
+      gainNode.connect(ctx.destination);
+      gainNode.gain.value = isMuted ? 0 : volume;
+      gainNodeRef.current = gainNode;
     }
     return audioContextRef.current;
   };
@@ -385,14 +447,15 @@ export default function StreamPage({ params }: StreamPageProps) {
 
   const playNextAudioChunk = () => {
     const ctx = audioContextRef.current;
-    if (!ctx || audioQueueRef.current.length === 0) return;
+    const gainNode = gainNodeRef.current;
+    if (!ctx || !gainNode || audioQueueRef.current.length === 0) return;
 
     const audioBuffer = audioQueueRef.current.shift();
     if (!audioBuffer) return;
 
     const source = ctx.createBufferSource();
     source.buffer = audioBuffer;
-    source.connect(ctx.destination);
+    source.connect(gainNode); // Connect to gain node instead of destination
 
     source.onended = () => {
       sourceNodeRef.current = null;
@@ -406,7 +469,16 @@ export default function StreamPage({ params }: StreamPageProps) {
     sourceNodeRef.current = source;
   };
 
-  const toggleAudio = () => {
+  const toggleMute = useCallback(() => {
+    const gainNode = gainNodeRef.current;
+    if (!gainNode) return;
+    
+    const newMutedState = !isMuted;
+    setIsMuted(newMutedState);
+    gainNode.gain.value = newMutedState ? 0 : volume;
+  }, [isMuted, volume]); // Only re-create when mute state or volume changes
+
+  const toggleAudio = useCallback(() => {
     if (isAudioPlaying) {
       // Stop audio
       if (sourceNodeRef.current) {
@@ -418,10 +490,10 @@ export default function StreamPage({ params }: StreamPageProps) {
       // Start audio - the WebSocket should already be connected
       setIsAudioPlaying(true);
     }
-  };
+  }, [isAudioPlaying]); // Only re-create when audio playing state changes
 
   // Cleanup function to stop all audio and connections
-  const cleanup = () => {
+  const cleanup = useCallback(() => {
     console.log('Manual cleanup triggered...');
 
     // Stop audio playback immediately
@@ -467,7 +539,33 @@ export default function StreamPage({ params }: StreamPageProps) {
     setIsAudioPlaying(false);
     setIsConnected(false);
     console.log('Cleanup completed');
-  };
+  }, []); // No dependencies - all refs are stable
+
+  // Memoize input onChange to prevent inline function recreation
+  const handleQueryChange = useCallback((e: React.ChangeEvent<HTMLInputElement>) => {
+    setQuery(e.target.value);
+  }, []);
+
+  // Memoize keypress handler to prevent inline function recreation
+  const handleKeyPress = useCallback((e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === 'Enter') {
+      handleQuerySubmit();
+    }
+  }, [handleQuerySubmit]);
+
+  // Debug handler
+  const handleDebugClick = useCallback(async () => {
+    const ctx = await initializeAudioContext();
+    console.log('Audio context state:', ctx.state);
+    console.log('Audio queue length:', audioQueueRef.current.length);
+    console.log('Currently playing:', !!sourceNodeRef.current);
+  }, []);
+
+  // Resume auto-snapshots handler
+  const handleResumeAutoSnapshots = useCallback(() => {
+    setUserPromptActive(false);
+    console.log('User manually ended prompt period');
+  }, []);
 
   // Cleanup audio and WebSocket on unmount
   useEffect(() => {
@@ -613,12 +711,28 @@ export default function StreamPage({ params }: StreamPageProps) {
                     )}
                   </button>
                   <button
-                    onClick={async () => {
-                      const ctx = await initializeAudioContext();
-                      console.log('Audio context state:', ctx.state);
-                      console.log('Audio queue length:', audioQueueRef.current.length);
-                      console.log('Currently playing:', !!sourceNodeRef.current);
-                    }}
+                    onClick={toggleMute}
+                    disabled={!isConnected}
+                    className={`flex items-center gap-2 px-3 py-1.5 rounded-full text-sm font-medium transition-all duration-300 ${
+                      isMuted
+                        ? 'bg-red-500/20 text-red-400 hover:bg-red-500/30'
+                        : 'bg-white/10 text-slate-300 hover:bg-slate-700'
+                    } disabled:opacity-50 disabled:cursor-not-allowed`}
+                  >
+                    {isMuted ? (
+                      <>
+                        <VolumeX className="w-4 h-4" />
+                        <span>Unmute</span>
+                      </>
+                    ) : (
+                      <>
+                        <Volume2 className="w-4 h-4" />
+                        <span>Mute</span>
+                      </>
+                    )}
+                  </button>
+                  <button
+                    onClick={handleDebugClick}
                     className="flex items-center gap-2 px-3 py-1.5 rounded-full text-sm font-medium bg-slate-700 text-slate-300 hover:bg-slate-600"
                   >
                     <Volume2 className="w-4 h-4" />
@@ -694,10 +808,7 @@ export default function StreamPage({ params }: StreamPageProps) {
                       <span className="text-sm font-medium">User prompt active</span>
                     </div>
                     <button
-                      onClick={() => {
-                        setUserPromptActive(false);
-                        console.log('User manually ended prompt period');
-                      }}
+                      onClick={handleResumeAutoSnapshots}
                       className="text-xs text-blue-400 hover:text-blue-300 underline"
                     >
                       Resume auto-snapshots
@@ -709,10 +820,10 @@ export default function StreamPage({ params }: StreamPageProps) {
                 <div className="flex-1">
                   <Input
                     value={query}
-                    onChange={(e) => setQuery(e.target.value)}
+                    onChange={handleQueryChange}
                     placeholder="Describe how you want the music to change..."
                     className="bg-slate-900 border-slate-600 text-white placeholder-slate-400 rounded-full px-6 py-3"
-                    onKeyPress={(e) => e.key === 'Enter' && handleQuerySubmit()}
+                    onKeyPress={handleKeyPress}
                   />
                 </div>
                 <Button
