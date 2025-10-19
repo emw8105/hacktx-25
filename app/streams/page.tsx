@@ -240,7 +240,7 @@ export default function StreamsPage() {
                           <h3 className="text-white text-sm font-medium line-clamp-2 leading-snug flex-1">
                             {video.name}
                           </h3>
-                          <span className="text-xs text-slate-400 whitespace-nowrap flex-shrink-0 mt-0.5">
+                          <span className="text-sm text-slate-400 whitespace-nowrap flex-shrink-0 mt-0.5">
                             {formatViewers(viewerCount)} {video.type === 'stream' ? 'viewers' : 'views'}
                           </span>
                         </div>
@@ -278,18 +278,26 @@ export default function StreamsPage() {
                   <div className="flex gap-2">
                     <Button
                       onClick={() => setSelectedType("youtube")}
-                      variant={selectedType === "youtube" ? "default" : "outline"}
+                      variant="outline"
                       size="sm"
-                      className="rounded-full"
+                      className={`rounded-full transition-all duration-300 ${
+                        selectedType === "youtube" 
+                          ? 'bg-gradient-to-r from-blue-500 to-cyan-400 text-white border-0 shadow-lg shadow-blue-500/25' 
+                          : 'bg-slate-800/50 text-slate-300 border-slate-600/50 hover:bg-slate-700/50 hover:border-cyan-400/50'
+                      }`}
                     >
                       <Youtube className="w-4 h-4 mr-2" />
                       YouTube
                     </Button>
                     <Button
                       onClick={() => setSelectedType("upload")}
-                      variant={selectedType === "upload" ? "default" : "outline"}
+                      variant="outline"
                       size="sm"
-                      className="rounded-full"
+                      className={`rounded-full transition-all duration-300 ${
+                        selectedType === "upload" 
+                          ? 'bg-gradient-to-r from-blue-500 to-cyan-400 text-white border-0 shadow-lg shadow-blue-500/25' 
+                          : 'bg-slate-800/50 text-slate-300 border-slate-600/50 hover:bg-slate-700/50 hover:border-cyan-400/50'
+                      }`}
                     >
                       <VideoIcon className="w-4 h-4 mr-2" />
                       Upload
