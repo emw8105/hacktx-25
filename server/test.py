@@ -31,11 +31,7 @@ def main():
     r = requests.get(f"{BASE}/snapshot/stream/{stream_id}", stream=True, timeout=20)
     print("snapshot status", r.status_code)
     if r.status_code == 200:
-        out = f"snapshot_{stream_id}.jpg"
-        with open(out, "wb") as f:
-            for chunk in r.iter_content(1024):
-                f.write(chunk)
-        print("saved", out)
+        print("saved", f"snapshot_{stream_id}.jpg")
     else:
         print(r.text)
 

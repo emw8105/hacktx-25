@@ -185,6 +185,16 @@ async def snapshot_stream(stream_id: str):
                 if thumb:
                     r = requests.get(thumb, timeout=10)
                     if r.status_code == 200:
+                        # download image to /snapshots, create snapshots dir if not exists
+                        # use a UTC timestamp in the filename so names are unique and ordered
+                        os.makedirs("snapshots", exist_ok=True)
+                        from datetime import datetime
+                        ts = datetime.utcnow().strftime('%Y%m%d%H%M%S%f')
+                        filename = f"{stream_id}_{ts}.jpg"
+                        path = os.path.join("snapshots", filename)
+                        with open(path, "wb") as f:
+                            f.write(r.content)
+                            f.flush()
                         return Response(content=r.content, media_type=r.headers.get("Content-Type", "image/jpeg"))
             except Exception:
                 pass
