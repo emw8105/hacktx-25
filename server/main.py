@@ -173,12 +173,21 @@ async def upload_file(name: str = Form(...), file: UploadFile = File(...)):
     orig_name = file.filename or "uploaded.bin"
     _, ext = os.path.splitext(orig_name)
     ext = (ext or "").lower()
-    # slug the provided name and append our standard timestamp
-    # notably, the video will NOT be added to the VIDEOS catalog, to share with others, clients can upload to youtube separately
+    # slug the provided name; we no longer add timestamps to uploaded filenames
+    # ensure uniqueness by appending -1, -2, ... if needed
+    # notably, the video will NOT be added to the VIDEOS catalog; to share with others, clients can upload to youtube separately
     slug = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-") or "upload"
-    ts = datetime.utcnow().strftime('%Y%m%d%H%M%S%f')
-    saved_name = f"{slug}_{ts}{ext}"
-    out_path = os.path.join(UPLOAD_DIR, saved_name)
+    candidate = f"{slug}{ext}"
+    out_path = os.path.join(UPLOAD_DIR, candidate)
+    if os.path.exists(out_path):
+        i = 1
+        while True:
+            candidate = f"{slug}-{i}{ext}"
+            out_path = os.path.join(UPLOAD_DIR, candidate)
+            if not os.path.exists(out_path):
+                break
+            i += 1
+    saved_name = candidate
     content = await file.read()
     await async_save_file(out_path, content)
     return {"id": saved_name, "filename": orig_name, "name": name, "bytes": len(content)}

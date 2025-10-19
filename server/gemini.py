@@ -19,7 +19,6 @@ async def gemini_analyze_image(image_bytes: bytes, user_prompt: str) -> str:
         return f"{user_prompt} — {hint}"
     return hint
 
-# --- Lyria RealTime stubs (to be implemented with Gemini Lyria) ---
 
 class LyriaStream:
     """Placeholder for a Lyria streaming session.
