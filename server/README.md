@@ -1,24 +1,64 @@
-HackTX-25 Backend
+HackTX-25 Backend (FastAPI)
+---------------------------
 
-This folder contains a FastAPI-based backend skeleton for the HackTX-25 project (celestial livestreams -> Gemini text -> Lyria RealTime audio).
+This folder contains a FastAPI-based backend for the HackTX-25 project (celestial livestreams → Gemini text → Lyria RealTime audio).
 
-What is included:
-- `server/main.py`: FastAPI app with endpoints and a WebSocket stub for audio streaming.
-- `server/tasks.py`: background task stubs for processing uploads.
-- `requirements.txt`: Python dependencies for development.
+What's here:
+- `main.py` – FastAPI app with endpoints and a WebSocket session driver.
+- `utils.py` – Async file I/O, snapshot saving, small helpers.
+- `gemini.py` – Gemini-analysis stub (replace with real API calls).
+- `requirements.txt` – Python dependencies.
+- `test.py` – Tiny smoke script that exercises a couple endpoints.
 
-Quickstart (Windows PowerShell):
+Windows setup (PowerShell)
+--------------------------
 
-1. Install deps:
+1) Create and activate a virtual environment (optional but recommended)
+
 ```
-pip install -r server\requirements.txt
+cd server
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
 ```
 
-2. Run the FastAPI app:
+2) Install Python dependencies
+
 ```
-uvicorn server.main:app --reload --host 0.0.0.0 --port 8000
+pip install -r requirements.txt
 ```
 
-Notes:
-- Gemini and Lyria calls are stubbed. Insert real API calls in `server/tasks.py` and in the WebSocket handler in `server/main.py`.
-- This is a minimal skeleton to get started rapidly during the hackathon.
+3) Run the API server
+
+From the `server` folder you can use either approach:
+
+```
+# Option A: python entrypoint
+python .\main.py
+
+# Option B: uvicorn directly
+uvicorn main:app --reload --host 0.0.0.0 --port 8000
+```
+
+4) Quick check
+
+Open in your browser: http://127.0.0.1:8000/videos – you should see a list of demo entries.
+
+Snapshot endpoints
+------------------
+
+- `GET /snapshot/stream/{stream_id}`
+	- Captures a real frame from a YouTube livestream and returns a JPEG.
+	- Requires both `yt-dlp` and `ffmpeg`.
+
+WebSocket session
+-----------------
+
+- `GET /ws/session/{session_id}`
+	- Client sends: `{ type: "start", source: "stream"|"video"|"upload", id: "...", prompt: "..." }`
+	- Server captures snapshots periodically, saves them, runs `gemini.py` stub to produce a music prompt, and sends status updates.
+
+Notes
+-----
+
+- ffmpeg is resolved solely via `imageio-ffmpeg` to keep setup simple across Windows/macOS/Linux.
+- Gemini and Lyria calls are stubs; wire in real APIs in `gemini.py` and the WebSocket handler in `main.py`.
