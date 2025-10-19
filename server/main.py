@@ -26,7 +26,7 @@ VIDEOS = [
     {"id": "juno-probe", "name": "Juno Jupiter Stream", "source": "https://www.youtube.com/watch?v=gpXnp-YtN9Q", "type": "stream"},
     {"id": "mars-asteroid", "name": "Mars Asteroid Collision Stream", "source": "https://www.youtube.com/watch?v=5HfKfMsMp3E", "type": "stream"},
     {"id": "meteor-shower", "name": "October Draconids Meteor Shower Stream", "source": "https://www.youtube.com/watch?v=w9MAeay2ZzU", "type": "stream"},
-    {"id": "ut-telescope", "name": "UT Telescope", "source": "https://www.youtube.com/watch?v=EXAMPLE", "type": "video"}, # we'll replace this later
+    {"id": "hubble-telescope", "name": "Metor Shower", "source": "https://www.youtube.com/watch?v=6g4Fh8K-MhY", "type": "stream"},
     {"id": "space-journey", "name": "Space Journey", "source": "https://www.youtube.com/watch?v=IWVJq-4zW24", "type": "video"}
 ]
 
@@ -253,8 +253,32 @@ async def session_driver(websocket: WebSocket, session_id: str):
 
         await websocket.send_json({"status": "session_started", "session_id": session_id})
 
+        # Initialize DJ parameters
+        dj_parameters = {
+            "tempo": 120,
+            "energy": 50,
+            "mood": 50,
+            "intensity": 50,
+            "genre": "electronic",
+            "volume": 80
+        }
+
         interval = 15.0
         while True:
+            # Check for incoming messages (non-blocking)
+            try:
+                # Try to receive a message with a short timeout
+                msg = await asyncio.wait_for(websocket.receive_json(), timeout=0.1)
+                if msg.get("type") == "dj_parameters":
+                    dj_parameters = msg.get("parameters", dj_parameters)
+                    print(f"Updated DJ parameters: {dj_parameters}")
+                    await websocket.send_json({"status": "dj_parameters_updated", "parameters": dj_parameters})
+            except asyncio.TimeoutError:
+                # No message received, continue with normal flow
+                pass
+            except Exception as e:
+                print(f"Error receiving message: {e}")
+                # Continue with normal flow
             # 1) capture frame (offload blocking work)
             try:
                 data = await resolve_and_capture(path_or_url, source)
@@ -272,7 +296,10 @@ async def session_driver(websocket: WebSocket, session_id: str):
                 pass
 
             # 3) send snapshot (in-memory) to Gemini stub to synthesize a Lyria prompt
-            prompt = await gemini_analyze_image(data, user_prompt)
+            # Include DJ parameters in the prompt generation
+            dj_context = f"DJ Parameters: Tempo={dj_parameters['tempo']}BPM, Energy={dj_parameters['energy']}%, Mood={dj_parameters['mood']}%, Intensity={dj_parameters['intensity']}%, Genre={dj_parameters['genre']}, Volume={dj_parameters['volume']}%"
+            enhanced_prompt = f"{user_prompt}\n\n{dj_context}" if user_prompt else dj_context
+            prompt = await gemini_analyze_image(data, enhanced_prompt)
 
             # 4) ask Lyria stub to generate an audio chunk (simulated)
             # audio_bytes = await lyria_generate_audio_stub(prompt)

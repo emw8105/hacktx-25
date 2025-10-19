@@ -7,6 +7,7 @@ import { Input } from "@/components/ui/input";
 import { Send, Users, Loader2, Image as ImageIcon } from "lucide-react";
 import { useState, useEffect, useRef } from "react";
 import { createWebSocketConnection, startStreamingSession, getVideoSnapshot, getUploadSnapshot, fetchVideos, waitForWebSocketReady, type Video } from "@/lib/api";
+import DJControls, { type DJParameters } from "@/components/dj-controls";
 
 interface StreamPageProps {
   params: Promise<{
@@ -129,6 +130,26 @@ export default function StreamPage({ params }: StreamPageProps) {
       console.log("Sending query:", query);
       startStreamingSession(wsRef.current, currentVideo?.type as 'stream' | 'video' | 'upload', currentVideo?.id || '', query);
       setQuery("");
+    }
+  };
+
+  const handleDJParameterChange = (params: DJParameters) => {
+    if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+      // Send DJ parameters to the backend for Lyria control
+      const djMessage = {
+        type: 'dj_parameters',
+        parameters: {
+          tempo: params.tempo,
+          energy: params.energy,
+          mood: params.mood,
+          intensity: params.intensity,
+          genre: params.genre,
+          volume: params.volume
+        }
+      };
+      
+      console.log("Sending DJ parameters:", djMessage);
+      wsRef.current.send(JSON.stringify(djMessage));
     }
   };
 
@@ -339,6 +360,13 @@ export default function StreamPage({ params }: StreamPageProps) {
           </div>
         </div>
       </main>
+
+      {/* DJ Controls */}
+      <DJControls 
+        onParameterChange={handleDJParameterChange}
+        isConnected={isConnected}
+        isPlaying={true}
+      />
     </div>
   );
 }
