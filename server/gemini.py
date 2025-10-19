@@ -42,12 +42,17 @@ async def gemini_analyze_image(
     *,
     api_key_override: Optional[str] = None,
     model_override: Optional[str] = None,
+    user_context: Optional[list] = None,
 ) -> str:
     """Analyze an image with Gemini and return a concise music prompt string.
 
     Requirements:
     - GEMINI_API_KEY or GOOGLE_API_KEY must be set in env.
     - google-generativeai must be installed.
+    
+    Args:
+        user_context: List of cumulative user queries/preferences to maintain across snapshots.
+                      These are included in every analysis to preserve user preferences.
     """
     api_key = api_key_override or GEMINI_API_KEY
     if not api_key:
@@ -75,7 +80,13 @@ async def gemini_analyze_image(
         "(dreamy, ominous, upbeat, chill, intense, psychedelic, etc.). "
         "Output a concise but vivid music prompt suitable for Lyria AI."
     )
-    if user_prompt:
+    
+    # Include cumulative user context (all previous user queries/preferences)
+    if user_context and len(user_context) > 0:
+        context_str = " | ".join(user_context)
+        prompt_text += f"\n\n🎯 PERSISTENT USER PREFERENCES (apply to ALL music): {context_str}"
+    elif user_prompt:
+        # Fallback to single prompt if no context history
         prompt_text += f"\n\nUser preferences: {user_prompt}"
 
     def _call():

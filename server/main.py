@@ -240,7 +240,16 @@ async def session_driver(websocket: WebSocket, session_id: str):
     await websocket.accept()
     recv_task: Optional[asyncio.Task] = None
     audio_forward_task: Optional[asyncio.Task] = None
+    prompt_manager_task: Optional[asyncio.Task] = None
     lyria_stream: Optional[LyriaStream] = None
+    
+    # Prompt queue for managing updates to Lyria
+    prompt_queue: asyncio.Queue = asyncio.Queue()
+    last_prompt_applied_time = 0.0
+    
+    # Cumulative user context: stores all user queries to maintain preferences
+    user_context_history: List[str] = []
+    
     try:
         # 1) Initial start message
         msg = await websocket.receive_json()
@@ -252,6 +261,10 @@ async def session_driver(websocket: WebSocket, session_id: str):
         source = msg.get("source")
         source_id = msg.get("id")
         user_prompt = msg.get("prompt", "")
+        
+        # Store initial user prompt if provided
+        if user_prompt and user_prompt.strip():
+            user_context_history.append(user_prompt.strip())
         # Optional runtime overrides for Lyria/Gemini
         lyria_url = msg.get("lyria_url")
         lyria_bearer = msg.get("lyria_bearer")
@@ -288,7 +301,56 @@ async def session_driver(websocket: WebSocket, session_id: str):
 
         # Track offset seconds for VOD/upload progression, starts at 3 seconds
         current_offset: int = 3
+        
+        # Configuration: make interval adjustable (default 15s, can go as low as 8s)
+        # Lower = more responsive but more Gemini API calls
+        snapshot_interval = float(os.environ.get("SNAPSHOT_INTERVAL", "15.0"))
+        # Minimum time between Lyria prompt applications (prevents overwhelming)
+        min_prompt_gap = float(os.environ.get("MIN_PROMPT_GAP", "3.0"))
 
+        # Prompt manager: handles queued prompts with debouncing to avoid overwhelming Lyria
+        async def prompt_manager():
+            """Manages prompt application with rate limiting and prioritization."""
+            nonlocal last_prompt_applied_time
+            while True:
+                try:
+                    # Get next prompt (blocks until available)
+                    priority, timestamp, prompt_text, source_type = await prompt_queue.get()
+                    
+                    # Check if we need to wait before applying (debouncing)
+                    now = asyncio.get_event_loop().time()
+                    time_since_last = now - last_prompt_applied_time
+                    
+                    if time_since_last < min_prompt_gap:
+                        # Wait before applying to avoid overwhelming Lyria
+                        wait_time = min_prompt_gap - time_since_last
+                        await asyncio.sleep(wait_time)
+                    
+                    # Apply the prompt
+                    if lyria_stream and prompt_text:
+                        try:
+                            await lyria_apply_prompt(lyria_stream, prompt_text)
+                            last_prompt_applied_time = asyncio.get_event_loop().time()
+                            await websocket.send_json({
+                                "status": "prompt_applied",
+                                "source": source_type,
+                                "prompt": prompt_text[:100] + "..." if len(prompt_text) > 100 else prompt_text
+                            })
+                        except Exception as e:
+                            await websocket.send_json({
+                                "type": "lyria_error", 
+                                "error": str(e),
+                                "source": source_type
+                            })
+                    
+                    prompt_queue.task_done()
+                    
+                except asyncio.CancelledError:
+                    break
+                except Exception as e:
+                    print(f"[prompt_manager] error: {e}")
+                    await asyncio.sleep(1.0)
+        
         # Start Lyria audio stream immediately and forward chunks to client as binary frames
         try:
             lyria_stream, audio_gen = await lyria_start_stream(
@@ -313,6 +375,7 @@ async def session_driver(websocket: WebSocket, session_id: str):
                         pass
 
             audio_forward_task = asyncio.create_task(_forward_audio())
+            prompt_manager_task = asyncio.create_task(prompt_manager())
             await websocket.send_json({"status": "lyria_stream_started", "mode": getattr(lyria_stream, "mode", "unknown")})
             
             # ⚡ CRITICAL FIX: Capture first frame and analyze BEFORE starting playback
@@ -330,10 +393,11 @@ async def session_driver(websocket: WebSocket, session_id: str):
                 elif source == "upload":
                     ctx_label = os.path.basename(path_or_url)
                 
-                # Analyze with Gemini to get detailed music prompt
+                # Analyze with Gemini to get detailed music prompt (with user context)
                 analyzed_prompt = await gemini_analyze_image(
                     initial_frame, user_prompt, ctx_label,
-                    api_key_override=gemini_key, model_override=gemini_model
+                    api_key_override=gemini_key, model_override=gemini_model,
+                    user_context=user_context_history
                 )
                 
                 # Apply the analyzed prompt (much more detailed and context-aware)
@@ -404,9 +468,31 @@ async def session_driver(websocket: WebSocket, session_id: str):
                                 await websocket.send_json({"type": "lyria_prompt_applied"})
                         except Exception as e:
                             await websocket.send_json({"type": "lyria_error", "error": str(e)})
+                    elif mtype == "get_context":
+                        # Return current user context history
+                        await websocket.send_json({
+                            "type": "user_context",
+                            "context": user_context_history,
+                            "count": len(user_context_history)
+                        })
+                    elif mtype == "clear_context":
+                        # Clear user context history (start fresh)
+                        user_context_history.clear()
+                        await websocket.send_json({
+                            "type": "context_cleared",
+                            "message": "User preference history cleared"
+                        })
                     elif mtype == "query":
                         query_text = str(m.get("text", "")).strip()
                         force_capture = bool(m.get("capture", False))
+                        
+                        # Add user query to cumulative context (if not empty)
+                        if query_text:
+                            user_context_history.append(query_text)
+                            # Limit context history to last 10 queries to avoid token limits
+                            if len(user_context_history) > 10:
+                                user_context_history.pop(0)
+                        
                         img: Optional[bytes] = None
                         if force_capture or (last_snapshot is None):
                             try:
@@ -430,9 +516,11 @@ async def session_driver(websocket: WebSocket, session_id: str):
                                 ctx_label = entry.get("name") if 'entry' in locals() and entry else None
                             elif source == "upload":
                                 ctx_label = os.path.basename(path_or_url)
+                            # Pass cumulative user context to Gemini
                             prompt_out = await gemini_analyze_image(
                                 img, query_text, ctx_label,
-                                api_key_override=gemini_key, model_override=gemini_model
+                                api_key_override=gemini_key, model_override=gemini_model,
+                                user_context=user_context_history
                             )
                         except Exception as e:
                             await websocket.send_json({"type": "query_error", "error": f"gemini failed: {e}"})
@@ -441,15 +529,14 @@ async def session_driver(websocket: WebSocket, session_id: str):
                             "type": "query_result",
                             "text": query_text,
                             "prompt": prompt_out,
+                            "context_size": len(user_context_history),
                         })
                         
-                        # periodically update Lyria with the new video feed analysis from Gemini
-                        try:
-                            if lyria_stream and prompt_out:
-                                await lyria_apply_prompt(lyria_stream, prompt_out)
-                                await websocket.send_json({"type": "lyria_prompt_applied"})
-                        except Exception as e:
-                            await websocket.send_json({"type": "lyria_error", "error": str(e)})
+                        # Queue user query with HIGH priority (0 = highest, lower number = higher priority)
+                        # Priority ensures user queries take precedence over periodic snapshots
+                        if lyria_stream and prompt_out:
+                            await prompt_queue.put((0, asyncio.get_event_loop().time(), prompt_out, "user_query"))
+                            await websocket.send_json({"type": "prompt_queued", "source": "user_query"})
                     else:
                         await websocket.send_json({"error": "unknown_message_type", "got": mtype})
             except WebSocketDisconnect:
@@ -457,8 +544,11 @@ async def session_driver(websocket: WebSocket, session_id: str):
 
         recv_task = asyncio.create_task(recv_loop())
 
-        # Periodic capture + processing loop
-        interval = 15.0
+        # Periodic capture + processing loop (now uses configurable interval)
+        # Wait for the configured interval before first periodic snapshot
+        # This prevents immediate conflict with the initial prompt
+        await asyncio.sleep(snapshot_interval)
+        
         while True:
             try:
                 offs = None
@@ -473,7 +563,7 @@ async def session_driver(websocket: WebSocket, session_id: str):
                     await websocket.send_json({"error": f"capture failed: {e}"})
                 except Exception:
                     break
-                await asyncio.sleep(interval)
+                await asyncio.sleep(snapshot_interval)
                 continue
 
             # Save snapshot asynchronously
@@ -485,7 +575,7 @@ async def session_driver(websocket: WebSocket, session_id: str):
             # retain for interactive queries
             last_snapshot = data
 
-            # Run Gemini with the periodic prompt
+            # Run Gemini with the periodic prompt + cumulative user context
             # Build contextual label for Gemini prompt
             ctx_label = None
             try:
@@ -495,14 +585,17 @@ async def session_driver(websocket: WebSocket, session_id: str):
                     ctx_label = os.path.basename(path_or_url)
             except Exception:
                 ctx_label = None
+            # Include user context in periodic snapshots so preferences persist
             prompt = await gemini_analyze_image(
                 data, user_prompt, ctx_label,
-                api_key_override=gemini_key, model_override=gemini_model
+                api_key_override=gemini_key, model_override=gemini_model,
+                user_context=user_context_history
             )
-            # Apply periodic prompt to Lyria too
+            # Queue periodic prompt with LOWER priority (10 = low priority)
+            # This ensures user queries are processed first if they arrive at the same time
             try:
                 if lyria_stream and prompt:
-                    await lyria_apply_prompt(lyria_stream, prompt)
+                    await prompt_queue.put((10, asyncio.get_event_loop().time(), prompt, "periodic_snapshot"))
             except Exception as e:
                 try:
                     await websocket.send_json({"type": "lyria_error", "error": str(e)})
@@ -511,11 +604,15 @@ async def session_driver(websocket: WebSocket, session_id: str):
 
             # Guard outgoing messages; if socket is closed, break the loop
             try:
-                await websocket.send_json({"status": "snapshot_processed", "prompt": prompt})
+                await websocket.send_json({
+                    "status": "snapshot_processed", 
+                    "prompt": prompt,
+                    "user_context_size": len(user_context_history)
+                })
                 await websocket.send_json({"status": "heartbeat"})
             except Exception:
                 break
-            await asyncio.sleep(interval)
+            await asyncio.sleep(snapshot_interval)
 
     except WebSocketDisconnect:
         print(f"session ws disconnected {session_id}")
@@ -523,6 +620,11 @@ async def session_driver(websocket: WebSocket, session_id: str):
         if recv_task is not None:
             try:
                 recv_task.cancel()
+            except Exception:
+                pass
+        if prompt_manager_task is not None:
+            try:
+                prompt_manager_task.cancel()
             except Exception:
                 pass
         # Stop lyria forwarder and close stream

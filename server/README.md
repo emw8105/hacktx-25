@@ -134,10 +134,20 @@ The main continuous streaming endpoint. Connects to Lyria RealTime and streams a
   "prompt": "Optional initial music description"
 }
 
-// Send query to steer music
+// Send query to steer music (automatically persists in context)
 {
   "type": "query",
   "text": "Make it more energetic"
+}
+
+// Get stored user preferences
+{
+  "type": "get_context"
+}
+
+// Clear user preference history
+{
+  "type": "clear_context"
 }
 
 // Update music config
@@ -166,7 +176,9 @@ The main continuous streaming endpoint. Connects to Lyria RealTime and streams a
 // JSON status messages:
 {"status": "lyria_stream_started", "mode": "lyria-realtime-ws"}
 {"type": "lyria_playback_started"}
-{"status": "snapshot_processed", "prompt": "Detailed music prompt..."}
+{"status": "snapshot_processed", "prompt": "...", "user_context_size": 3}
+{"type": "user_context", "context": ["query1", "query2"], "count": 2}
+{"type": "context_cleared", "message": "User preference history cleared"}
 {"status": "heartbeat"}
 {"error": "Error message if something fails"}
 ```
@@ -233,6 +245,7 @@ Time 30s:  Capture frame → Gemini → "Calm piano melodies"
 3. Audio streams continuously (no time limits)
 4. Every 15 seconds: new frame → Gemini → new prompt → smooth transition
 5. User queries can steer music anytime
+6. **🎯 NEW: User preferences persist across ALL transitions** (see USER_CONTEXT_SYSTEM.md)
 
 ### Audio Format
 
@@ -243,6 +256,32 @@ Time 30s:  Capture frame → Gemini → "Calm piano melodies"
 - **Chunk Size:** ~384KB (2 seconds per chunk)
 - **Bandwidth:** ~192 KB/s (~1.5 Mbps per session)
 
+### User Preference Persistence 🆕
+
+**Problem:** Without context, each snapshot would overwrite user preferences.
+
+**Solution:** The system now maintains cumulative user context:
+
+```
+User: "Make it upbeat"       → Context: ["Make it upbeat"]
+[15s snapshot] → Music STAYS upbeat ✅
+
+User: "Add drums"            → Context: ["Make it upbeat", "Add drums"]
+[15s snapshot] → Music keeps BOTH preferences ✅
+
+User: "More energetic"       → Context: ["Make it upbeat", "Add drums", "More energetic"]
+[15s snapshot] → ALL preferences maintained ✅
+```
+
+**Features:**
+- ✅ All user queries stored (up to 10 most recent)
+- ✅ Included in EVERY Gemini analysis
+- ✅ Music matches BOTH video content AND user preferences
+- ✅ Natural conversational refinement
+- ✅ Optional: Get context (`get_context`) or clear it (`clear_context`)
+
+See **`USER_CONTEXT_SYSTEM.md`** for complete documentation.
+
 ### Transition Behavior
 
 When new prompts are applied:
@@ -250,6 +289,7 @@ When new prompts are applied:
 - ✅ Audio stream continues uninterrupted
 - ✅ Transition takes ~5-10 seconds to complete
 - ✅ Musical and smooth (not jarring)
+- ✅ **User preferences maintained** throughout transition
 
 ## Configuration
 
@@ -265,13 +305,27 @@ When new prompts are applied:
 - `VIDEO_ID` - Video to analyze (default: ISS livestream)
 - `VIDEO_SOURCE` - Source type: `stream` or `video` (default: `stream`)
 
+**Prompt Management (NEW):**
+- `SNAPSHOT_INTERVAL` - Seconds between frame captures (default: `15.0`)
+  - Lower (8-10) = more responsive, higher API costs
+  - Higher (20-30) = lower costs, less responsive
+- `MIN_PROMPT_GAP` - Minimum seconds between prompt applications (default: `3.0`)
+  - Lower (2-2.5) = faster transitions, may stress Lyria
+  - Higher (4-5) = more stable, slower transitions
+
+Example for fast-paced content:
+```powershell
+$env:SNAPSHOT_INTERVAL = "10"
+$env:MIN_PROMPT_GAP = "2.5"
+python main.py
+```
+
 ### Backend Configuration
 
 Edit `main.py` to adjust:
-- **Frame interval:** Line ~429: `interval = 15.0` (seconds between captures)
-- **BPM:** Line ~327: `bpm=80` (music tempo)
-- **Temperature:** Line ~327: `temperature=0.7` (creativity level)
-- **Buffer size:** Line ~256: `maxsize=256` (audio queue size)
+- **BPM:** Line ~400: `bpm=80` (music tempo)
+- **Temperature:** Line ~400: `temperature=0.7` (creativity level)
+- **Buffer size:** Audio queue size in Lyria stream (configurable in gemini.py)
 
 ## Project Structure
 
@@ -300,6 +354,8 @@ server/
 - **`../CONTINUOUS_STREAMING_GUIDE.md`** - Frontend integration guide
 - **`../CONTINUOUS_MUSIC_GUIDE.md`** - Continuous recording documentation
 - **`../TESTING_GUIDE.md`** - Testing and verification guide
+- **`PROMPT_MANAGEMENT.md`** - Priority queue system and tuning guide
+- **`USER_CONTEXT_SYSTEM.md`** - Cumulative user preference persistence (NEW)
 
 ## Troubleshooting
 
@@ -314,6 +370,12 @@ server/
 
 ### No prompt transitions
 **Solution:** Run test for at least 30 seconds to see transitions
+
+### User queries ignored or slow
+**Solution:** New priority queue system ensures queries processed first. Lower `MIN_PROMPT_GAP` for faster response (see `PROMPT_MANAGEMENT.md`)
+
+### Prompts conflicting (user + periodic)
+**Solution:** Fixed! User queries now have priority 0, periodic snapshots priority 10
 
 ### Connection closes early
 **Solution:** Ensure backend is running: `python main.py`
