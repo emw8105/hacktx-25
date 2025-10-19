@@ -58,11 +58,15 @@ export default function StreamPage({ params }: StreamPageProps) {
     };
     extractId();
   }, [params]);
+  
+  // Set isClient once on mount
+  useEffect(() => {
+    setIsClient(true);
+  }, []);
 
   useEffect(() => {
     if (!streamId) return;
 
-    setIsClient(true);
     const initializeStream = async () => {
       try {
         // Fetch video data
@@ -472,23 +476,17 @@ export default function StreamPage({ params }: StreamPageProps) {
       cleanup();
     };
 
-    const handleVisibilityChange = () => {
-      if (document.hidden) {
-        console.log('Page hidden, cleaning up...');
-        cleanup();
-      }
-    };
+    // REMOVED: visibilitychange handler that was closing connections when tabbing out
+    // The connection should stay alive even when the tab is hidden
 
-    // Add event listeners for page unload and visibility change
+    // Add event listeners for page unload only
     window.addEventListener('beforeunload', handleBeforeUnload);
-    document.addEventListener('visibilitychange', handleVisibilityChange);
 
     return () => {
       console.log('Cleaning up audio and WebSocket...');
 
       // Remove event listeners
       window.removeEventListener('beforeunload', handleBeforeUnload);
-      document.removeEventListener('visibilitychange', handleVisibilityChange);
 
       // Stop audio playback
       if (sourceNodeRef.current) {
@@ -598,8 +596,8 @@ export default function StreamPage({ params }: StreamPageProps) {
                     onClick={toggleAudio}
                     disabled={!isConnected}
                     className={`flex items-center gap-2 px-3 py-1.5 rounded-full text-sm font-medium transition-all duration-300 ${isAudioPlaying
-                        ? 'bg-gradient-to-r from-blue-500 to-cyan-400 text-white shadow-lg shadow-blue-500/25'
-                        : 'bg-white/10 text-slate-300 hover:bg-cyan-500/20 hover:text-cyan-400'
+                      ? 'bg-gradient-to-r from-blue-500 to-cyan-400 text-white shadow-lg shadow-blue-500/25'
+                      : 'bg-white/10 text-slate-300 hover:bg-cyan-500/20 hover:text-cyan-400'
                       } disabled:opacity-50 disabled:cursor-not-allowed`}
                   >
                     {isAudioPlaying ? (
